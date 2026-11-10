@@ -7,6 +7,7 @@ import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.util.Log
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -66,6 +67,8 @@ class WordAudioEngine(private val listener: Listener) {
      */
     private var headBaseline = 0L
     private var deadTrackRetries = 0
+    /** Underruns already logged, so each is only reported once. */
+    private var underruns = 0
 
     private val renderThread = Thread(::renderLoop, "WordRenderer").apply { start() }
     private val playThread = Thread(::playbackLoop, "WordAudio").apply { start() }
@@ -164,6 +167,9 @@ class WordAudioEngine(private val listener: Listener) {
 
     /** Keeps [queue] topped up, so playback never waits on synthesis. */
     private fun renderLoop() {
+        // Above default: this thread feeds a real-time one, and if it gets starved
+        // the track runs dry between words.
+        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         while (true) {
             val current = lock.withLock {
                 while (!released && (source == null || exhausted || queue.size >= QUEUE_DEPTH)) {
@@ -213,30 +219,88 @@ class WordAudioEngine(private val listener: Listener) {
                 continue
             }
 
-            // Written outside the lock, and in one call: nothing can split a word.
-            // The write blocks until the track has room, which is what paces this
-            // loop — deliberately staying a buffer ahead so the track never runs dry.
+            // Written outside the lock, so nothing can stall the write partway
+            // through a word. The write blocks until the track has room, which is
+            // what paces this loop — staying a buffer ahead so it never runs dry.
             val startedAt = lock.withLock { generation }
-            val result = try {
-                track.write(word.audio, 0, word.audio.size, AudioTrack.WRITE_BLOCKING)
+            val written = writeFully(word, startedAt)
+            if (written < 0) continue
+
+            lock.withLock {
+                // A load or seek during the write flushed this audio away, so it
+                // must not count towards what's playing.
+                if (generation == startedAt) {
+                    framesWritten += written
+                    inFlight.addLast(InFlight(word, framesWritten))
+                }
+                deadTrackRetries = 0
+                reportUnderruns()
+            }
+        }
+    }
+
+    /**
+     * Writes all of [word] to the track, returning how many frames went in, or -1
+     * if the track died or the audio was flushed away.
+     *
+     * A blocking write is documented to take everything, but it returns early when
+     * the track is paused, flushed, or its output is rerouted — all of which happen
+     * in a car. The unwritten remainder is the end of the word: its gap first, then
+     * its last letters, so dropping it makes the next word run straight on and eats
+     * beeps. Hence the loop.
+     */
+    private fun writeFully(word: RenderedWord, startedAt: Int): Int {
+        val audio = word.audio
+        var offset = 0
+        while (offset < audio.size) {
+            val abandon = lock.withLock { released || generation != startedAt }
+            if (abandon) return if (offset > 0 && !released) offset else -1
+
+            val n = try {
+                track.write(audio, offset, audio.size - offset, AudioTrack.WRITE_BLOCKING)
             } catch (e: Throwable) {
                 // An IllegalStateException here means the track went away under us.
                 lock.withLock { fail("Audio output failed: ${e.message}") }
-                return
+                return -1
             }
+
             when {
-                result == AudioTrack.ERROR_DEAD_OBJECT -> lock.withLock { recreateTrack() }
-                result < 0 -> lock.withLock { fail("Audio output failed (error $result)") }
-                else -> lock.withLock {
-                    // A load or seek during the write flushed this audio away, so it
-                    // must not count towards what's playing.
-                    if (generation == startedAt) {
-                        framesWritten += result
-                        inFlight.addLast(InFlight(word, framesWritten))
+                n == AudioTrack.ERROR_DEAD_OBJECT -> {
+                    lock.withLock { recreateTrack() }
+                    return -1
+                }
+                n < 0 -> {
+                    lock.withLock { fail("Audio output failed (error $n)") }
+                    return -1
+                }
+                // Paused mid-word: wait to be resumed rather than spinning, then
+                // carry on from where the word got to.
+                n == 0 -> lock.withLock {
+                    if (!released && !playing) wake.await(PAUSED_POLL_MS, TimeUnit.MILLISECONDS)
+                }
+                else -> {
+                    if (offset + n < audio.size) {
+                        Log.w(TAG, "short write: ${offset + n} of ${audio.size}, finishing the word")
                     }
-                    deadTrackRetries = 0
+                    offset += n
                 }
             }
+        }
+        return offset
+    }
+
+    /**
+     * Logs when the track has run dry since the last word.
+     *
+     * An underrun inserts silence the Morse timing didn't ask for, which is heard
+     * as a stretched gap. It means the renderer isn't keeping ahead, which is worth
+     * knowing about rather than guessing at. Call under [lock].
+     */
+    private fun reportUnderruns() {
+        val count = track.underrunCount
+        if (count > underruns) {
+            Log.w(TAG, "audio underran ${count - underruns} time(s); a gap will have stretched")
+            underruns = count
         }
     }
 
@@ -295,6 +359,7 @@ class WordAudioEngine(private val listener: Listener) {
             track = replacement
             framesWritten = 0
             headBaseline = rawHead()
+            underruns = 0
             inFlight.clear()
             if (playing && !ended) track.play()
             return
@@ -344,6 +409,8 @@ class WordAudioEngine(private val listener: Listener) {
 
         private const val BUFFER_MS = 1000
         private const val QUEUE_DEPTH = 3
+        private const val TAG = "MorseCar"
+        private const val PAUSED_POLL_MS = 50L
         private const val PLAY_OUT_POLL_MS = 20L
         /** Longer than any single word, so a stalled head can't wedge playback. */
         private const val PLAY_OUT_TIMEOUT_MS = 60_000L
