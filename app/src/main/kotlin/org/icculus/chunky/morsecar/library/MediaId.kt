@@ -65,7 +65,10 @@ sealed interface MediaId {
             val setting = SpeedSetting.fromId(rest.substringBefore(':')) ?: return null
             val choice = rest.substringAfter(':', "")
             if (choice == MATCH_LETTERS) return if (setting.isSpacing) SetValue(setting, null) else null
-            return choice.toDoubleOrNull()?.let { SetValue(setting, it) }
+            // Media IDs come from other apps (Android Auto, Assistant), so a
+            // non-finite value has to be rejected here: NaN survives coerceIn and
+            // would be persisted, breaking every later state query.
+            return choice.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { SetValue(setting, it) }
         }
     }
 }

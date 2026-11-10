@@ -19,6 +19,20 @@ class MediaIdTest {
         }
     }
 
+    // Media IDs arrive from other apps, and a non-finite value used to be
+    // accepted, persisted, and then crash every later state query.
+    @Test
+    fun rejectsNonFiniteSettingValues() {
+        for (bad in listOf("NaN", "Infinity", "-Infinity")) {
+            assertNull(bad, MediaId.parse("set:${SpeedSetting.TONE.id}:$bad"))
+        }
+        // A normal value on the same path still parses.
+        assertEquals(
+            MediaId.SetValue(SpeedSetting.TONE, 700.0),
+            MediaId.parse("set:${SpeedSetting.TONE.id}:700.0"),
+        )
+    }
+
     @Test
     fun rejectsUnknownOrEmpty() {
         assertNull(MediaId.parse("nope"))

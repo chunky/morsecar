@@ -31,11 +31,14 @@ fun MorseCarApp(vm: MainViewModel = viewModel()) {
             }
             var screen by rememberSaveable { mutableStateOf(Screen.Player) }
             when (screen) {
-                Screen.Player -> PlayerScreen(vm, onOpenLibrary = {
-                    vm.refreshLibrary()
-                    screen = Screen.Library
-                })
-                Screen.Library -> LibraryScreen(vm, onClose = { screen = Screen.Player })
+                Screen.Player -> PlayerScreen(vm, onOpenLibrary = { screen = Screen.Library })
+                Screen.Library -> {
+                    // Driven by the screen appearing, not by the tap that led here:
+                    // after process death the app can restore straight into the
+                    // library with a fresh view model, which would show nothing.
+                    LaunchedEffect(Unit) { vm.refreshLibrary() }
+                    LibraryScreen(vm, onClose = { screen = Screen.Player })
+                }
             }
         }
     }

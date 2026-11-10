@@ -35,19 +35,21 @@ import org.icculus.chunky.morsecar.library.PositionStore
 import org.icculus.chunky.morsecar.library.SavedPosition
 import org.icculus.chunky.morsecar.morse.NormalizedText
 import org.icculus.chunky.morsecar.settings.PlaybackSettings
-import org.icculus.chunky.morsecar.text.WordWindow
 import java.io.FileNotFoundException
 import java.io.IOException
+import kotlin.math.abs
 import kotlin.math.roundToLong
 
 /**
- * Media3 player for Morse books: wraps [MorseAudioEngine] so the media session,
+ * Media3 player for Morse books: wraps [WordAudioEngine] so the media session,
  * notification, Bluetooth, and Android Auto can drive it.
  *
  * Positions are character offsets; the player's time-based position is derived
- * from the current speeds, so changing a slider changes the duration and
- * position but never what you're hearing. Previous/next (e.g. steering-wheel
- * buttons) skip back/forward 5 words; seek back/forward skip 2 words.
+ * from the current speeds, so changing a slider changes the reported duration and
+ * position. Audio is rendered a word at a time, so a speed change is heard from
+ * the next word: whatever is already in the buffer plays out as it was rendered.
+ * Previous/next (e.g. steering-wheel buttons) skip back/forward
+ * [SKIP_LONG_WORDS] words; seek back/forward skip [SKIP_SHORT_WORDS].
  *
  * Must be used on the main thread.
  */
@@ -63,7 +65,7 @@ class MorsePlayer(
     private val saveScope: CoroutineScope,
 ) : SimpleBasePlayer(Looper.getMainLooper()) {
 
-    private val engine = MorseAudioEngine(object : MorseAudioEngine.Listener {
+    private val engine = WordAudioEngine(object : WordAudioEngine.Listener {
         override fun onEnded() = onPlaybackEnded()
         override fun onError(message: String) = onPlaybackError(message, PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED)
     })
@@ -114,11 +116,22 @@ class MorsePlayer(
     private var artwork: ByteArray? = null
     private var artworkJob: Job? = null
     /** The last two completed words, shown as the title line in Android Auto. */
+    /** The last few words heard in full, shown as the title line in Android Auto. */
+    private val lastPlayedWords = ArrayDeque<String>(SENDING_WORDS)
+    /**
+     * How far sequential reading has got. Random practice jumps all over the book,
+     * so it deliberately doesn't move this: the saved position has to stay a
+     * reading position, and switching random off should pick up where you were.
+     */
+    private var sequentialIndex = 0
+    /** Kept so random skip can walk the picks it has already made. */
+    private var activeSource: WordSource? = null
+    /** Random practice has no place in the book, so progress is counted instead. */
+    private var wordsPracticed = 0
+    private var practiceMs = 0L
     private var sendingText: String? = null
-    private var sendingWordStart = -1
-    private var lastWordIndex = -1
-    private var lastPlayedWords = ArrayDeque<String>(3)
-    private var pendingRandomSeek = false
+    /** The word last seen coming out of the speaker, to spot when it changes. */
+    private var audibleWord: RenderedWord? = null
     private var released = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private var tickerJob: Job? = null
@@ -128,10 +141,61 @@ class MorsePlayer(
 
     /** Applies new slider values; durations and positions are recomputed from them. */
     fun applySettings(settings: PlaybackSettings) {
+        val previous = this.settings
         this.settings = settings
-        engine.setTiming(settings.timing)
-        engine.setToneHz(settings.toneHz)
+        // Words are rendered ahead of time, so a change to how they sound (or to
+        // which ones get picked) only reaches the ear once the queue is rebuilt.
+        // The word already in the audio buffer finishes at its original speed.
+        if (settings.affectsAudio(previous)) {
+            book?.let { b ->
+                val resumeFrom = if (previous.randomWords && !settings.randomWords) {
+                    // Leaving random practice: pick the book up where reading left off.
+                    sequentialIndex
+                } else {
+                    nextIndex(b)
+                }
+                engine.replaceSource(wordSource(b, resumeFrom))
+            }
+        }
         invalidateState()
+    }
+
+    private fun shortSkipEstimateMs(): Long =
+        (SKIP_SHORT_WORDS * settings.timing.parisWordMs).roundToLong()
+
+    /** The word after the audible one, so a rebuilt queue doesn't repeat it. */
+    private fun nextIndex(b: LoadedBook): Int =
+        WordRenderer(b, settings.timing, settings.toneHz, engine.sampleRate)
+            .nextWordStart(engine.currentIndex)
+
+    private fun wordSource(b: LoadedBook, startIndex: Int): WordSource {
+        val renderer = WordRenderer(b, settings.timing, settings.toneHz, engine.sampleRate)
+        val source = if (settings.randomWords) {
+            RandomWordSource(renderer, settings.minWordLength, settings.effectiveMaxWordLength)
+        } else {
+            SequentialWordSource(renderer, startIndex)
+        }
+        activeSource = source
+        return source
+    }
+
+    /** Restarts playback at [startIndex], dropping whatever was queued or playing. */
+    private fun reloadWordSource(b: LoadedBook, startIndex: Int) {
+        engine.load(wordSource(b, startIndex), startIndex)
+    }
+
+    /**
+     * Walks [wordCount] words through the random picks already played and restarts
+     * there. The engine renders ahead, so the step is measured from the word
+     * actually being heard, not from however far the source has run on.
+     */
+    private fun stepRandomHistory(wordCount: Int) {
+        val source = activeSource as? RandomWordSource ?: return
+        val heard = engine.audibleWord ?: return
+        source.seekTo(heard.sequence + wordCount)
+        // A hard load, so the new choice is heard now rather than after the queue.
+        engine.load(source, heard.normalizedIndex)
+        clearPlayedWords()
     }
 
     override fun getState(): State {
@@ -141,8 +205,10 @@ class MorsePlayer(
             .setPlayWhenReady(playWhenReady, playWhenReadyReason)
             .setPlaybackSuppressionReason(suppression)
             .setPlayerError(error)
-            .setSeekBackIncrementMs(SKIP_SHORT_MS)
-            .setSeekForwardIncrementMs(SKIP_SHORT_MS)
+            // Seeking is word-based, so the advertised increment is only an
+            // estimate: how long a standard word takes at the current speeds.
+            .setSeekBackIncrementMs(shortSkipEstimateMs())
+            .setSeekForwardIncrementMs(shortSkipEstimateMs())
             .setAudioAttributes(MEDIA3_AUDIO_ATTRIBUTES)
         if (item == null) {
             builder.setPlaybackState(if (playbackState == Player.STATE_ENDED) Player.STATE_ENDED else Player.STATE_IDLE)
@@ -159,14 +225,25 @@ class MorsePlayer(
                     .apply { artwork?.let { setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) } }
                     .build(),
             )
-            .setDurationUs(b?.let { (it.timeline.totalMs(settings.timing) * 1000).roundToLong() } ?: C.TIME_UNSET)
+            // Random practice has no position in the book, so it reports no
+            // duration: the progress bar would otherwise jump every word.
+            .setDurationUs(
+                if (b == null || settings.randomWords) {
+                    C.TIME_UNSET
+                } else {
+                    (b.timeline.totalMs(settings.timing) * 1000).roundToLong()
+                },
+            )
             .setIsSeekable(b != null)
             .build()
         return builder
             .setPlaybackState(playbackState)
             .setPlaylist(listOf(itemData))
             .setCurrentMediaItemIndex(0)
-            .setContentPositionMs { currentTimeMs().roundToLong() }
+            // Time practised counts up instead, which at least only goes forwards.
+            .setContentPositionMs {
+                if (settings.randomWords) practiceMs else currentTimeMs().roundToLong()
+            }
             .build()
     }
 
@@ -174,9 +251,13 @@ class MorsePlayer(
         if (playWhenReady && playbackState == Player.STATE_ENDED) {
             // Playing a finished book starts it over.
             val start = book?.startIndex ?: 0
-            engine.seekTo(start)
+            book?.let {
+                reloadWordSource(it, start)
+                clearPlayedWords()
+                sequentialIndex = start
+                publishPosition(it, start)
+            }
             playbackState = Player.STATE_READY
-            book?.let { publishPosition(it, start) }
         }
         setPlayWhenReadyInternal(playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
         if (!playWhenReady) {
@@ -236,7 +317,7 @@ class MorsePlayer(
             book = null
             clearArtwork()
             playbackState = Player.STATE_IDLE
-            engine.load(null, 0)
+            engine.load(null)
             nowPlaying.setBook(null)
             updateEngine()
             return Futures.immediateVoidFuture()
@@ -252,17 +333,29 @@ class MorsePlayer(
 
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
         val b = book ?: return Futures.immediateVoidFuture()
-        val target = when (seekCommand) {
-            Player.COMMAND_SEEK_BACK -> skipWords(b, -SKIP_SHORT_WORDS)
-            Player.COMMAND_SEEK_FORWARD -> skipWords(b, SKIP_SHORT_WORDS)
-            Player.COMMAND_SEEK_TO_PREVIOUS -> skipWords(b, -SKIP_LONG_WORDS)
-            Player.COMMAND_SEEK_TO_NEXT -> skipWords(b, SKIP_LONG_WORDS)
-            else -> if (positionMs == C.TIME_UNSET) 0 else indexAtTime(positionMs.toDouble())
+        val words = when (seekCommand) {
+            Player.COMMAND_SEEK_BACK -> -SKIP_SHORT_WORDS
+            Player.COMMAND_SEEK_FORWARD -> SKIP_SHORT_WORDS
+            Player.COMMAND_SEEK_TO_PREVIOUS -> -SKIP_LONG_WORDS
+            Player.COMMAND_SEEK_TO_NEXT -> SKIP_LONG_WORDS
+            else -> null
         }
-        engine.seekTo(target)
-        lastWordIndex = b.timeline.wordStart(target)
-        pendingRandomSeek = false
-        lastPlayedWords.clear()
+        if (settings.randomWords) {
+            // Words don't come in book order, so skip walks the picks already
+            // played; an absolute seek has nothing to seek to.
+            if (words != null) stepRandomHistory(words)
+            if (playbackState == Player.STATE_ENDED) playbackState = Player.STATE_READY
+            updateEngine()
+            return Futures.immediateVoidFuture()
+        }
+        val target = when {
+            words != null -> skipWords(b, words)
+            positionMs == C.TIME_UNSET -> 0
+            else -> indexAtTime(positionMs.toDouble())
+        }
+        reloadWordSource(b, target)
+        clearPlayedWords()
+        sequentialIndex = target
         if (playbackState == Player.STATE_ENDED) playbackState = Player.STATE_READY
         publishPosition(b, target)
         savePosition(target)
@@ -270,34 +363,24 @@ class MorsePlayer(
         return Futures.immediateVoidFuture()
     }
 
-    /** Skip forward or backward by [wordCount] words (negative to go back). */
+    /**
+     * Skip forward or backward by [wordCount] words (negative to go back).
+     *
+     * Walks the normalized text, where word gaps are real characters, so a "word"
+     * here means exactly one of the words that get keyed — including a run of
+     * punctuation, which is keyed as a word of its own.
+     */
     private fun skipWords(b: LoadedBook, wordCount: Int): Int {
-        val current = engine.position().charIndex
-        var offset = current
-        val raw = b.raw
-        val rules = b.display
-
-        if (wordCount > 0) {
-            // Skip forward
-            repeat(wordCount) {
-                // Move past current word
-                while (offset < raw.length && !rules.isSeparator(raw, offset)) offset++
-                // Move past separators to next word
-                while (offset < raw.length && rules.isSeparator(raw, offset)) offset++
-            }
-        } else {
-            // Skip backward
-            repeat(-wordCount) {
-                // Move to before current position
-                offset = (offset - 1).coerceAtLeast(0)
-                // Move past any separators
-                while (offset > 0 && rules.isSeparator(raw, offset)) offset--
-                // Move to start of this word
-                while (offset > 0 && !rules.isSeparator(raw, offset - 1)) offset--
+        val renderer = WordRenderer(b, settings.timing, settings.toneHz, engine.sampleRate)
+        var index = renderer.wordStartAt(engine.currentIndex)
+        repeat(abs(wordCount)) {
+            index = if (wordCount > 0) {
+                renderer.nextWordStart(index)
+            } else {
+                renderer.previousWordStart(index)
             }
         }
-
-        return b.timeline.wordStart(offset.coerceIn(0, b.normalized.length))
+        return index
     }
 
     private fun load(item: MediaItem, startPositionMs: Long): ListenableFuture<*> {
@@ -307,7 +390,7 @@ class MorsePlayer(
         book = null
         error = null
         clearArtwork()
-        engine.load(null, 0)
+        engine.load(null)
         nowPlaying.setBook(null)
         if (bookId == null) {
             fail("Not a book: ${item.mediaId}", PlaybackException.ERROR_CODE_BAD_VALUE)
@@ -327,10 +410,11 @@ class MorsePlayer(
                 mediaItem = item.buildUpon()
                     .setMediaMetadata(item.mediaMetadata.buildUpon().setTitle(loaded.title).build())
                     .build()
-                engine.load(loaded.timeline, start)
-                lastWordIndex = loaded.timeline.wordStart(start)
-                pendingRandomSeek = false
-                lastPlayedWords.clear()
+                reloadWordSource(loaded, start)
+                clearPlayedWords()
+                sequentialIndex = start
+                wordsPracticed = 0
+                practiceMs = 0
                 playbackState = Player.STATE_READY
                 nowPlaying.setBook(
                     NowPlaying.Book(loaded.id, loaded.title, loaded.raw, loaded.chunks, loaded.markup, loaded.display),
@@ -359,6 +443,9 @@ class MorsePlayer(
 
     private suspend fun savedIndex(loaded: LoadedBook): Int {
         val saved = positions.snapshot().position(loaded.uri.toString()) ?: return loaded.startIndex
+        // The file behind a URI can be edited or swapped; an offset taken in
+        // different text points somewhere arbitrary, so start over instead.
+        if (!saved.matches(loaded.raw)) return loaded.startIndex
         val index = loaded.normalized.indexForRawOffset(saved.rawOffset)
         // A finished book starts over.
         return if (index >= loaded.normalized.length) loaded.startIndex else loaded.timeline.wordStart(index)
@@ -372,11 +459,8 @@ class MorsePlayer(
     /** Playback time of what's audible, at the current speeds. */
     private fun currentTimeMs(): Double {
         val b = book ?: return 0.0
-        val (index, framesInto) = engine.position()
-        val start = b.timeline.timeAtMs(index, settings.timing)
-        if (index >= b.timeline.length) return start
-        val slotMs = settings.timing.durationMs(b.timeline.unitsOf(index))
-        return start + minOf(framesInto * 1000.0 / engine.sampleRate, slotMs)
+        val index = engine.currentIndex
+        return b.timeline.timeAtMs(index, settings.timing)
     }
 
     private fun setPlayWhenReadyInternal(value: Boolean, reason: Int) {
@@ -404,54 +488,10 @@ class MorsePlayer(
             var sinceSave = 0L
             while (isActive) {
                 val b = book
-                val pos = engine.position()
-                val currentIndex = pos.charIndex
-                b?.let { publishPosition(it, currentIndex) }
-
-                // Track word completions and handle random mode
-                if (b != null && currentIndex < b.timeline.length) {
-                    val currentWordStart = b.timeline.wordStart(currentIndex)
-                    val isInGap = currentIndex < b.normalized.length && NormalizedText.isGap(b.normalized.text[currentIndex])
-
-                    // Calculate if we're near the end of the gap (80% through)
-                    // This ensures the audio buffer has drained before we seek
-                    val isNearEndOfGap = if (isInGap) {
-                        val gapDurationMs = settings.timing.durationMs(b.timeline.unitsOf(currentIndex))
-                        val gapDurationFrames = (gapDurationMs * engine.sampleRate / 1000).toLong()
-                        pos.framesIntoChar > (gapDurationFrames * 0.8).toLong()
-                    } else {
-                        false
-                    }
-
-                    // Detect when we've completed a word and moved to the next
-                    if (lastWordIndex >= 0 && currentWordStart != lastWordIndex) {
-                        // Extract the completed word and add it to history
-                        val wordEnd = findWordEnd(b, lastWordIndex)
-                        if (wordEnd > lastWordIndex) {
-                            val rawStart = b.normalized.rawOffsetOf(lastWordIndex)
-                            val rawEnd = b.normalized.rawOffsetOf(wordEnd)
-                            val word = b.raw.substring(rawStart, rawEnd.coerceAtMost(b.raw.length)).trim()
-                            if (word.isNotEmpty()) {
-                                lastPlayedWords.addLast(word)
-                                if (lastPlayedWords.size > 3) lastPlayedWords.removeFirst()
-                                updateSendingTextFromHistory()
-                            }
-                        }
-
-                        // In random mode, mark that we need to seek
-                        if (settings.randomWords) {
-                            pendingRandomSeek = true
-                        }
-
-                        lastWordIndex = currentWordStart
-                    }
-
-                    // Only seek when we're near the end of a gap to minimize buffer flush impact
-                    if (pendingRandomSeek && isNearEndOfGap) {
-                        lastWordIndex = seekToRandomWord(b)
-                        pendingRandomSeek = false
-                    }
-                }
+                val index = engine.currentIndex
+                b?.let { publishPosition(it, index) }
+                if (!settings.randomWords) sequentialIndex = index
+                trackAudibleWord()
 
                 delay(TICK_MS)
                 sinceSave += TICK_MS
@@ -463,73 +503,47 @@ class MorsePlayer(
         }
     }
 
-    private fun findWordEnd(b: LoadedBook, wordStart: Int): Int {
-        var end = wordStart
-        while (end < b.normalized.length && !NormalizedText.isGap(b.normalized.text[end])) {
-            end++
+    /**
+     * The audible word changing means the one before it has been heard in full, so
+     * that's when it joins the title. Words are compared by identity: in random
+     * mode the same word can come round again.
+     */
+    private fun trackAudibleWord() {
+        val word = engine.audibleWord ?: return
+        val previous = audibleWord
+        if (previous === word) return
+        audibleWord = word
+        if (previous != null) {
+            recordPlayed(previous.text)
+            wordsPracticed++
+            practiceMs += previous.audio.size * 1000L / engine.sampleRate
+            nowPlaying.setWordsPracticed(wordsPracticed)
         }
-        return end
     }
 
-    private suspend fun seekToRandomWord(b: LoadedBook): Int {
-        // Pause briefly to let the audio buffer drain completely, preventing clicks
-        val wasPlaying = playWhenReady && playbackState == Player.STATE_READY
-        if (wasPlaying) {
-            engine.setPlaying(false)
-            delay(50) // Let hardware buffer drain
-        }
-
-        val randomIndex = (0 until b.normalized.length).random()
-        val wordStart = b.timeline.wordStart(randomIndex)
-        engine.seekTo(wordStart)
-        publishPosition(b, wordStart)
-
-        if (wasPlaying) {
-            engine.setPlaying(true)
-        }
-
-        return wordStart
-    }
-
-    private fun updateSendingTextFromHistory() {
-        if (lastPlayedWords.isEmpty()) {
-            sendingText = null
-            return
-        }
-
-        // Show the last 2 words played
-        val words = lastPlayedWords.takeLast(2)
-        val text = words.joinToString(" ")
-        if (text.length <= MAX_SENDING_TEXT_CHARS) {
-            sendingText = text
+    private fun recordPlayed(text: String) {
+        lastPlayedWords.addLast(text)
+        while (lastPlayedWords.size > SENDING_WORDS) lastPlayedWords.removeFirst()
+        // Both words if they fit on the car screen; the most recent one always does.
+        val all = lastPlayedWords.joinToString(" ")
+        sendingText = if (all.length <= MAX_SENDING_TEXT_CHARS) {
+            all
         } else {
-            // If too long, just show the last word
-            sendingText = words.last().take(MAX_SENDING_TEXT_CHARS)
+            lastPlayedWords.last().take(MAX_SENDING_TEXT_CHARS)
         }
-
+        // Posted, since this can run inside a handle* method, where the state is being updated.
         mainHandler.post { if (!released) invalidateState() }
     }
 
     private fun stopTicker() {
         tickerJob?.cancel()
         tickerJob = null
-        book?.let { publishPosition(it, engine.position().charIndex) }
+        book?.let { publishPosition(it, engine.currentIndex) }
     }
 
     private fun publishPosition(b: LoadedBook, index: Int) {
         val rawOffset = b.normalized.rawOffsetOf(index.coerceIn(0, b.normalized.length))
         nowPlaying.setRawPosition(rawOffset)
-        updateSendingText(b, rawOffset)
-    }
-
-    /** Updates the title line when the word being sent changes (every second or few). */
-    private fun updateSendingText(b: LoadedBook, rawOffset: Int) {
-        val window = WordWindow.around(b.raw, rawOffset, wordsBefore = 2, wordsAfter = 0, rules = b.display) ?: return
-        if (window.currentStart == sendingWordStart) return
-        sendingWordStart = window.currentStart
-        sendingText = window.endingBeforeCurrent(MAX_SENDING_TEXT_CHARS)
-        // Posted, since this can run inside a handle* method, where the state is being updated.
-        mainHandler.post { if (!released) invalidateState() }
     }
 
     private fun renderArtwork(b: LoadedBook) {
@@ -545,19 +559,33 @@ class MorsePlayer(
     private fun clearArtwork() {
         artworkJob?.cancel()
         artwork = null
+        clearPlayedWords()
+    }
+
+    private fun clearPlayedWords() {
         sendingText = null
-        sendingWordStart = -1
+        audibleWord = null
         lastPlayedWords.clear()
     }
 
-    private fun savePosition(index: Int = engine.position().charIndex) {
+    private fun savePosition(index: Int = sequentialIndex) {
         val b = book ?: return
-        val position = SavedPosition(b.normalized.rawOffsetOf(index.coerceIn(0, b.normalized.length)), b.raw.length)
+        // Random practice isn't reading progress, and PositionStore overwrites
+        // blindly, so saving here would discard where the user actually was.
+        if (settings.randomWords) return
+        val position = SavedPosition(
+            b.normalized.rawOffsetOf(index.coerceIn(0, b.normalized.length)),
+            b.raw.length,
+            SavedPosition.hashOf(b.raw),
+        )
         saveScope.launch { positions.save(b.uri.toString(), b.title, position) }
     }
 
     private fun onPlaybackEnded() {
         if (playbackState != Player.STATE_READY) return  // stopped or reloaded since
+        // Nothing follows the last word, so this is the only chance to show it.
+        audibleWord?.let { recordPlayed(it.text) }
+        audibleWord = null
         playbackState = Player.STATE_ENDED
         savePosition()
         updateEngine()
@@ -590,14 +618,14 @@ class MorsePlayer(
     }
 
     companion object {
-        const val SKIP_SHORT_MS = 15_000L
-        const val SKIP_LONG_MS = 30_000L
-        private const val SKIP_SHORT_WORDS = 2
-        private const val SKIP_LONG_WORDS = 3
+        const val SKIP_SHORT_WORDS = 2
+        const val SKIP_LONG_WORDS = 3
         private const val TICK_MS = 100L
         private const val SAVE_INTERVAL_MS = 10_000L
-        /** Short enough not to be cut off on the car screen; the current word is always kept. */
+        /** Short enough not to be cut off on the car screen; the latest word is always kept. */
         private const val MAX_SENDING_TEXT_CHARS = 24
+        /** How many just-heard words the title line shows. */
+        private const val SENDING_WORDS = 2
 
         private val MEDIA3_AUDIO_ATTRIBUTES = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)

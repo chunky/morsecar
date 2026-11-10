@@ -13,6 +13,7 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -70,10 +72,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val pendingActions = mutableListOf<(MediaController) -> Unit>()
 
     private val _player = MutableStateFlow(PlayerUiState())
-    val player: StateFlow<PlayerUiState> = _player.asStateFlow()
+
+    /**
+     * Player state, polled for position only while something is watching.
+     *
+     * The position moves continuously but the controller only reports changes in
+     * state, so it has to be polled — and during a drive the phone UI is gone
+     * while Android Auto drives the session, so polling then is pure overhead.
+     */
+    val player: StateFlow<PlayerUiState> = channelFlow {
+        launch {
+            while (true) {
+                refresh()
+                delay(POSITION_POLL_MS)
+            }
+        }
+        _player.collect { send(it) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(POLL_LINGER_MS), PlayerUiState())
 
     val nowPlayingBook: StateFlow<NowPlaying.Book?> = graph.nowPlaying.book
     val rawPosition: StateFlow<Int> = graph.nowPlaying.rawPosition
+    val wordsPracticed: StateFlow<Int> = graph.nowPlaying.wordsPracticed
 
     /** Slider values not yet saved, so dragging feels immediate. */
     private val draft = MutableStateFlow<PlaybackSettings?>(null)
@@ -96,6 +115,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _listing = MutableStateFlow<FolderListing>(FolderListing.Loading)
     val listing: StateFlow<FolderListing> = _listing.asStateFlow()
+    private var listingJob: Job? = null
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages: SharedFlow<String> = _messages
@@ -116,14 +136,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _player.value = PlayerUiState(error = "Couldn't connect to the player: ${e.message}")
             }
         }, ContextCompat.getMainExecutor(app))
-
-        // The position moves continuously, but the controller only reports changes in state.
-        viewModelScope.launch {
-            while (true) {
-                refresh()
-                delay(POSITION_POLL_MS)
-            }
-        }
 
         viewModelScope.launch {
             for (s in settingsWrites) {
@@ -185,7 +197,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun withController(action: (MediaController) -> Unit) {
-        controller?.let(action) ?: pendingActions.add(action)
+        val c = controller
+        if (c != null) {
+            action(c)
+            return
+        }
+        // Only the most recent few are worth replaying: if the controller is slow
+        // or never connects, an unbounded queue would grow and then fire a burst of
+        // stale requests all at once.
+        if (pendingActions.size >= MAX_PENDING_ACTIONS) pendingActions.removeAt(0)
+        pendingActions.add(action)
     }
 
     // Settings
@@ -195,6 +216,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setToneHz(hz: Double) = setSettings(settings.value.copy(toneHz = hz))
 
     fun setRandomWords(random: Boolean) = setSettings(settings.value.copy(randomWords = random))
+
+    // The two bounds push each other along, so the range can never invert.
+    fun setMinWordLength(length: Int) = setSettings(
+        settings.value.copy(minWordLength = length, maxWordLength = maxOf(length, settings.value.maxWordLength)),
+    )
+
+    fun setMaxWordLength(length: Int) = setSettings(
+        settings.value.copy(maxWordLength = length, minWordLength = minOf(length, settings.value.minWordLength)),
+    )
 
     fun applyPreset(preset: MorsePreset) = setSettings(settings.value.copy(timing = preset.timing))
 
@@ -241,15 +271,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun loadListing(folder: LibraryEntry.Folder) {
+        // Cancel any listing still in flight: without this, opening one folder and
+        // then another quickly can show the first one's contents under the
+        // second's title, depending on which finishes last.
+        listingJob?.cancel()
         _listing.value = FolderListing.Loading
-        viewModelScope.launch {
-            _listing.value = try {
+        listingJob = viewModelScope.launch {
+            val result = try {
                 FolderListing.Loaded(graph.library.list(folder.uri), graph.positions.snapshot())
             } catch (e: SecurityException) {
                 FolderListing.Failed("MorseCar lost access to this folder. Remove it and add it again.")
             } catch (e: Exception) {
                 FolderListing.Failed("Couldn't read this folder: ${e.message}")
             }
+            _listing.value = result
         }
     }
 
@@ -260,6 +295,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val POSITION_POLL_MS = 250L
+        /** Keeps polling briefly across a rotation instead of restarting it. */
+        const val POLL_LINGER_MS = 2_000L
         const val RECENT_LIMIT = 10
+        /** Enough to replay a tap or two made while connecting. */
+        const val MAX_PENDING_ACTIONS = 4
     }
 }

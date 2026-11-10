@@ -25,6 +25,14 @@ data class MorseTiming(
     val letterSpacingUnitMs: Double get() = unitMs(letterSpacingWpm)
     val wordSpacingUnitMs: Double get() = unitMs(wordSpacingWpm)
 
+    /**
+     * How long the standard word "PARIS " takes at these speeds: the 50 units it
+     * is defined as, split into the parts each slider controls. Useful as a
+     * stand-in for "one word" when an average is needed.
+     */
+    val parisWordMs: Double
+        get() = durationMs(PARIS_WORD_UNITS)
+
     fun durationMs(units: UnitCounts): Double =
         units.character * characterUnitMs +
             units.letterGap * letterSpacingUnitMs +
@@ -37,6 +45,17 @@ data class MorseTiming(
         const val LETTER_GAP_UNITS = 3
         const val WORD_GAP_UNITS = 7
         const val PARAGRAPH_GAP_UNITS = 10
+
+        /**
+         * The 50 units of "PARIS " broken into the parts each slider controls:
+         * 31 units of dits, dahs and intra-character gaps, 4 letter gaps, and the
+         * word gap. Equal speeds make this exactly 50 units.
+         */
+        val PARIS_WORD_UNITS = UnitCounts(
+            character = 31,
+            letterGap = 4L * LETTER_GAP_UNITS,
+            wordGap = WORD_GAP_UNITS.toLong(),
+        )
 
         /** One unit at [wpm], using the 50-unit word "PARIS ". */
         fun unitMs(wpm: Double): Double = 1200.0 / wpm
@@ -51,6 +70,10 @@ data class MorseTiming(
          * [characterWpm], this is just standard timing.
          */
         fun farnsworth(characterWpm: Double, effectiveWpm: Double): MorseTiming {
+            // Checked here so a bad argument is reported as such, rather than
+            // surfacing later as a complaint about a computed spacing speed.
+            require(characterWpm.isValidWpm()) { "characterWpm must be positive and finite: $characterWpm" }
+            require(effectiveWpm.isValidWpm()) { "effectiveWpm must be positive and finite: $effectiveWpm" }
             if (effectiveWpm >= characterWpm) return standard(characterWpm)
             val c = characterWpm
             val s = effectiveWpm

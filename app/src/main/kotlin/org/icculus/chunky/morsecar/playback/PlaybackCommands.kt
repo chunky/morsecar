@@ -19,36 +19,46 @@ object PlaybackCommands {
 
     val all = listOf(SKIP_BACK_15, SKIP_FORWARD_15, SKIP_BACK_30, SKIP_FORWARD_30, NEXT_PRESET)
 
-    /** How far each skip command moves, in milliseconds of playback. */
-    fun skipMs(command: SessionCommand): Long? = when (command.customAction) {
-        SKIP_BACK_15.customAction -> -MorsePlayer.SKIP_SHORT_MS
-        SKIP_FORWARD_15.customAction -> MorsePlayer.SKIP_SHORT_MS
-        SKIP_BACK_30.customAction -> -MorsePlayer.SKIP_LONG_MS
-        SKIP_FORWARD_30.customAction -> MorsePlayer.SKIP_LONG_MS
+    /**
+     * How many words each skip command moves, negative to go back.
+     *
+     * These map onto the player's own seek commands rather than a time seek, so
+     * they stay word-based at any speed and work in random mode, where there's no
+     * position in the book to seek to.
+     */
+    fun skipWords(command: SessionCommand): Int? = when (command.customAction) {
+        SKIP_BACK_15.customAction -> -MorsePlayer.SKIP_SHORT_WORDS
+        SKIP_FORWARD_15.customAction -> MorsePlayer.SKIP_SHORT_WORDS
+        SKIP_BACK_30.customAction -> -MorsePlayer.SKIP_LONG_WORDS
+        SKIP_FORWARD_30.customAction -> MorsePlayer.SKIP_LONG_WORDS
         else -> null
     }
 
-    /** ±2 words beside play/pause, ±5 words next to them. */
+    /** The shorter skip beside play/pause, the longer one next to it. */
     fun buttons(settings: PlaybackSettings): List<CommandButton> = listOf(
         CommandButton.Builder(CommandButton.ICON_SKIP_BACK_15)
-            .setDisplayName("Back 2 words")
+            .setDisplayName(label("Back", MorsePlayer.SKIP_SHORT_WORDS))
             .setSessionCommand(SKIP_BACK_15)
             .setSlots(CommandButton.SLOT_BACK)
             .build(),
         CommandButton.Builder(CommandButton.ICON_SKIP_FORWARD_15)
-            .setDisplayName("Forward 2 words")
+            .setDisplayName(label("Forward", MorsePlayer.SKIP_SHORT_WORDS))
             .setSessionCommand(SKIP_FORWARD_15)
             .setSlots(CommandButton.SLOT_FORWARD)
             .build(),
         CommandButton.Builder(CommandButton.ICON_SKIP_BACK_30)
-            .setDisplayName("Back 5 words")
+            .setDisplayName(label("Back", MorsePlayer.SKIP_LONG_WORDS))
             .setSessionCommand(SKIP_BACK_30)
             .setSlots(CommandButton.SLOT_BACK_SECONDARY, CommandButton.SLOT_OVERFLOW)
             .build(),
         CommandButton.Builder(CommandButton.ICON_SKIP_FORWARD_30)
-            .setDisplayName("Forward 5 words")
+            .setDisplayName(label("Forward", MorsePlayer.SKIP_LONG_WORDS))
             .setSessionCommand(SKIP_FORWARD_30)
             .setSlots(CommandButton.SLOT_FORWARD_SECONDARY, CommandButton.SLOT_OVERFLOW)
             .build(),
     )
+
+    /** Built from the skip constants so the label can't drift from the behaviour. */
+    private fun label(direction: String, words: Int) =
+        "$direction $words ${if (words == 1) "word" else "words"}"
 }

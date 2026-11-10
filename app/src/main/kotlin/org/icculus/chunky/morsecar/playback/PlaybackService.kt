@@ -48,7 +48,15 @@ class PlaybackService : MediaLibraryService() {
     private val graph by lazy { appGraph }
     private lateinit var player: MorsePlayer
     private var session: MediaLibrarySession? = null
-    private val searchResults = HashMap<String, List<MediaItem>>()
+    /**
+     * Results per voice-search query, so `onGetSearchResult` can serve the list
+     * `onSearch` just found. Bounded: a long drive of Assistant queries would
+     * otherwise accumulate them for the life of the service.
+     */
+    private val searchResults = object : LinkedHashMap<String, List<MediaItem>>() {
+        override fun removeEldestEntry(eldest: Map.Entry<String, List<MediaItem>>) =
+            size > MAX_CACHED_SEARCHES
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -93,20 +101,27 @@ class PlaybackService : MediaLibraryService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
 
     override fun onDestroy() {
-        session?.run {
-            player.release()
-            release()
-        }
+        // Released unconditionally: the player owns two threads and an AudioTrack,
+        // which would leak if the session were somehow never created.
+        player.release()
+        session?.release()
         session = null
         scope.cancel()
         super.onDestroy()
     }
 
-    private fun skipBy(deltaMs: Long) {
-        val duration = player.duration
-        var target = (player.currentPosition + deltaMs).coerceAtLeast(0)
-        if (duration != C.TIME_UNSET) target = target.coerceAtMost(duration)
-        player.seekTo(target)
+    /**
+     * Sends the player's own word-based seek commands, rather than a time seek:
+     * an absolute `seekTo` would be meaningless in random mode, where there's no
+     * position in the book to seek to.
+     */
+    private fun skipWords(words: Int) {
+        when (words) {
+            -MorsePlayer.SKIP_SHORT_WORDS -> player.seekBack()
+            MorsePlayer.SKIP_SHORT_WORDS -> player.seekForward()
+            -MorsePlayer.SKIP_LONG_WORDS -> player.seekToPrevious()
+            MorsePlayer.SKIP_LONG_WORDS -> player.seekToNext()
+        }
     }
 
     private inner class Callback : MediaLibrarySession.Callback {
@@ -125,9 +140,9 @@ class PlaybackService : MediaLibraryService() {
             customCommand: SessionCommand,
             args: Bundle,
         ): ListenableFuture<SessionResult> {
-            val skip = PlaybackCommands.skipMs(customCommand)
+            val skip = PlaybackCommands.skipWords(customCommand)
             when {
-                skip != null -> skipBy(skip)
+                skip != null -> skipWords(skip)
                 customCommand.customAction == PlaybackCommands.NEXT_PRESET.customAction ->
                     graph.appScope.launch { graph.settings.cyclePreset() }
                 else -> return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
@@ -355,5 +370,6 @@ class PlaybackService : MediaLibraryService() {
         const val SEARCH_MAX_FOLDERS = 200
         const val SEARCH_MAX_DEPTH = 4
         const val SEARCH_MAX_RESULTS = 50
+        const val MAX_CACHED_SEARCHES = 16
     }
 }

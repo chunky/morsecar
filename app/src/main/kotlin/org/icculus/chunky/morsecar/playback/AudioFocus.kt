@@ -19,9 +19,11 @@ class AudioFocus(context: Context, private val listener: Listener) {
 
     private val audioManager = context.getSystemService(AudioManager::class.java)
     private var hasFocus = false
+    /** Whether a focus request is still live, so a later gain is really ours. */
+    private var outstanding = false
 
     private val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-        .setAudioAttributes(MorseAudioEngine.AUDIO_ATTRIBUTES)
+        .setAudioAttributes(WordAudioEngine.AUDIO_ATTRIBUTES)
         .setWillPauseWhenDucked(true)
         .setOnAudioFocusChangeListener(::onChange, Handler(Looper.getMainLooper()))
         .build()
@@ -29,24 +31,31 @@ class AudioFocus(context: Context, private val listener: Listener) {
     /** Returns whether playback may start. */
     fun request(): Boolean {
         if (hasFocus) return true
+        outstanding = true
         hasFocus = audioManager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         return hasFocus
     }
 
     fun abandon() {
-        if (!hasFocus) return
+        if (!hasFocus && !outstanding) return
         audioManager.abandonAudioFocusRequest(request)
+        outstanding = false
         hasFocus = false
     }
 
     private fun onChange(change: Int) {
         when (change) {
             AudioManager.AUDIOFOCUS_GAIN -> {
+                // Only ours to take back if the request is still outstanding; after
+                // a permanent loss we abandoned it, and claiming focus we don't hold
+                // would let playback start unfocused.
+                if (!outstanding) return
                 hasFocus = true
                 listener.onFocusRegained()
             }
             AudioManager.AUDIOFOCUS_LOSS -> {
                 hasFocus = false
+                outstanding = false
                 audioManager.abandonAudioFocusRequest(request)
                 listener.onFocusLost(transient = false)
             }

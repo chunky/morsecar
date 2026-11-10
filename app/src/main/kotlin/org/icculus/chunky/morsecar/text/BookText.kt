@@ -10,8 +10,16 @@ class NotTextException(message: String) : IOException(message)
 
 /** Turns a book file's bytes into text, guessing the encoding. */
 object BookText {
-    /** Larger files are refused rather than risk running out of memory. */
-    const val MAX_BYTES = 16 * 1024 * 1024
+    /**
+     * Larger files are refused rather than risk running out of memory.
+     *
+     * A book costs far more than its file size once loaded: the raw text as UTF-16
+     * (about twice the bytes), the normalized text, and an `Int` per normalized
+     * character mapping back to raw offsets. Peak usage is roughly ten times the
+     * file, so this stays well inside a modest heap while still comfortably
+     * covering any real book — War and Peace is about 3.5 MB of plain text.
+     */
+    const val MAX_BYTES = 6 * 1024 * 1024
 
     private val WINDOWS_1252: Charset = Charset.forName("windows-1252")
 

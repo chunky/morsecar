@@ -99,7 +99,67 @@ class TextNormalizer(private val alphabet: MorseAlphabet = MorseAlphabet.default
             }
             i++
         }
-        return NormalizedText(out.toString(), offsets.copyOf(out.length), raw.length)
+        return splitPunctuation(out.toString(), offsets, raw.length)
+    }
+
+    /**
+     * Puts a word gap between punctuation and the letters beside it, so "WORLD!"
+     * is heard as two words. Punctuation is much easier to pick out that way
+     * than when it runs straight into a word.
+     *
+     * A run of punctuation stays together, so `."` is one two-character word
+     * rather than two. An apostrophe or hyphen between letters or digits joins
+     * instead of separating, so "DON'T" and "SEA-CAPTAIN" are untouched.
+     *
+     * Runs as a second pass because deciding about an apostrophe needs to look at
+     * the character after it, which isn't known while the first pass is building
+     * the text.
+     */
+    private fun splitPunctuation(text: String, offsets: IntArray, rawLength: Int): NormalizedText {
+        val out = StringBuilder(text.length)
+        var newOffsets = IntArray(text.length + 16)
+
+        fun append(c: Char, rawOffset: Int) {
+            if (out.length == newOffsets.size) newOffsets = newOffsets.copyOf(newOffsets.size * 2)
+            newOffsets[out.length] = rawOffset
+            out.append(c)
+        }
+
+        // The last character appended that wasn't a gap; -1 after a gap or at the
+        // start, where no boundary is needed (and a gap there would be invalid).
+        var previous = -1
+        for (i in text.indices) {
+            val c = text[i]
+            if (NormalizedText.isGap(c)) {
+                append(c, offsets[i])
+                previous = -1
+                continue
+            }
+            if (previous >= 0 && isWordish(text, i) != isWordish(text, previous)) {
+                // The gap takes the following character's raw offset, so offsets
+                // stay non-decreasing.
+                append(NormalizedText.WORD_GAP, offsets[i])
+            }
+            append(c, offsets[i])
+            previous = i
+        }
+        return NormalizedText(out.toString(), newOffsets.copyOf(out.length), rawLength)
+    }
+
+    /**
+     * Whether [text]`[i]` belongs to a word rather than being punctuation.
+     *
+     * An apostrophe or hyphen directly between two word characters is part of the
+     * word, so contractions and compounds stay whole: "DON'T", "SEA-CAPTAIN".
+     * Dashes that genuinely separate words — an em dash, or the typed "--" — never
+     * reach here, because [isBreakAt] has already turned them into word gaps.
+     */
+    private fun isWordish(text: String, i: Int): Boolean {
+        val c = text[i]
+        if (c.isLetterOrDigit()) return true
+        if (c !in WORD_INTERNAL) return false
+        return text.getOrNull(i - 1)?.isLetterOrDigit() == true &&
+            text.getOrNull(i + 1)?.isLetterOrDigit() == true
     }
 
     /** Whether [c] is keyed (as one or more symbols). Markup and unsendable characters aren't. */
@@ -126,6 +186,12 @@ class TextNormalizer(private val alphabet: MorseAlphabet = MorseAlphabet.default
         /** Dashes used as punctuation ("word—word"), read as a pause rather than a hyphen. */
         private val DASH_BREAKS = setOf('–', '—', '―')
 
+        /**
+         * Punctuation that joins rather than separates, when it sits directly
+         * between two word characters.
+         */
+        private val WORD_INTERNAL = setOf('\'', '-')
+
         /** Typographic characters that Unicode decomposition doesn't map to ASCII. */
         private val replacements: Map<Char, String> = buildMap {
             "‘’‚‛′`´".forEach { put(it, "'") }
@@ -142,8 +208,14 @@ class TextNormalizer(private val alphabet: MorseAlphabet = MorseAlphabet.default
         /** A dash used as punctuation, which separates words like a space does. */
         fun isWordBreak(c: Char): Boolean = c in DASH_BREAKS
 
-        /** Whitespace, a punctuation dash, or part of "--" (an old-style typed dash). */
-        private fun isBreakAt(raw: String, i: Int): Boolean {
+        /**
+         * Whitespace, a punctuation dash, or part of "--" (an old-style typed dash).
+         *
+         * This is the one authoritative word-break rule: display and skipping use
+         * it too, so what's shown on screen can't disagree with what's keyed.
+         * Needs the whole string, since "--" is only a break in context.
+         */
+        fun isBreakAt(raw: String, i: Int): Boolean {
             val c = raw[i]
             if (c.isWhitespace() || isWordBreak(c)) return true
             return c == '-' && (raw.getOrNull(i + 1) == '-' || raw.getOrNull(i - 1) == '-')

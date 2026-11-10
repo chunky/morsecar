@@ -5,6 +5,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.icculus.chunky.morsecar.library.Library
 import org.icculus.chunky.morsecar.library.PositionStore
 import org.icculus.chunky.morsecar.playback.NowPlaying
@@ -23,6 +24,12 @@ class AppGraph(context: Context) {
     val library = Library(context, context.libraryStore)
     val positions = PositionStore(context.positionsStore)
     val nowPlaying = NowPlaying()
+
+    init {
+        // Resolves the bundled-samples list now, off the main thread: it reads the
+        // APK's assets, and the library screen reads it from a composable.
+        appScope.launch(Dispatchers.IO) { library.samplesFolder }
+    }
 }
 
 val Context.appGraph: AppGraph get() = (applicationContext as MorseCarApplication).graph

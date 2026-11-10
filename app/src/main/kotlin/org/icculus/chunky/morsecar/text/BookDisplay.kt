@@ -9,8 +9,11 @@ import org.icculus.chunky.morsecar.morse.TextNormalizer
  * matches what's heard.
  */
 class BookDisplay(private val markup: TextMarkup) : WordRules {
+    // Delegates rather than reimplementing: these have to agree with the keyed
+    // text, or "--" (the usual Project Gutenberg dash) splits a word in the Morse
+    // but not on screen, throwing off skip counts and the title line.
     override fun isSeparator(raw: String, i: Int): Boolean =
-        raw[i].isWhitespace() || TextNormalizer.isWordBreak(raw[i])
+        TextNormalizer.isBreakAt(raw, i)
 
     override fun isShown(raw: String, i: Int): Boolean =
         !markup.isMarker(i) && (isSeparator(raw, i) || normalizer.sends(raw[i]))

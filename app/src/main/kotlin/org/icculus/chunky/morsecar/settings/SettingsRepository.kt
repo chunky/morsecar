@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -28,6 +29,8 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             it[WORD_SPACING_WPM] = s.timing.wordSpacingWpm
             it[TONE_HZ] = s.toneHz
             it[RANDOM_WORDS] = s.randomWords
+            it[MIN_WORD_LENGTH] = s.minWordLength
+            it[MAX_WORD_LENGTH] = s.maxWordLength
         }
     }
 
@@ -51,6 +54,8 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             ),
             this[TONE_HZ] ?: d.toneHz,
             this[RANDOM_WORDS] ?: d.randomWords,
+            this[MIN_WORD_LENGTH] ?: d.minWordLength,
+            this[MAX_WORD_LENGTH] ?: d.maxWordLength,
         ).clamped()
     }
 
@@ -60,5 +65,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         val WORD_SPACING_WPM = doublePreferencesKey("word_spacing_wpm")
         val TONE_HZ = doublePreferencesKey("tone_hz")
         val RANDOM_WORDS = booleanPreferencesKey("random_words")
+        val MIN_WORD_LENGTH = intPreferencesKey("min_word_length")
+        val MAX_WORD_LENGTH = intPreferencesKey("max_word_length")
     }
 }

@@ -34,6 +34,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -52,6 +54,7 @@ fun PlayerScreen(vm: MainViewModel, onOpenLibrary: () -> Unit) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val book by vm.nowPlayingBook.collectAsStateWithLifecycle()
     val rawPosition by vm.rawPosition.collectAsStateWithLifecycle()
+    val wordsPracticed by vm.wordsPracticed.collectAsStateWithLifecycle()
     var showSpeedControls by rememberSaveable { mutableStateOf(true) }
 
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp)) {
@@ -73,17 +76,29 @@ fun PlayerScreen(vm: MainViewModel, onOpenLibrary: () -> Unit) {
             when {
                 current != null -> BookTextView(current, rawPosition, Modifier.fillMaxSize())
                 player.isLoading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                !player.hasBook -> Column(
+                // A book that failed to open leaves hasBook true with no text, so
+                // this needs its own branch or the screen is simply empty.
+                else -> Column(
                     Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text("Choose a book to start listening.")
+                    Text(
+                        if (player.hasBook) {
+                            "That book couldn't be opened."
+                        } else {
+                            "Choose a book to start listening."
+                        },
+                    )
                     Button(onClick = onOpenLibrary, modifier = Modifier.padding(top = 8.dp)) { Text("Choose a book") }
                 }
             }
         }
         if (player.hasBook) {
-            PositionBar(player, vm::seekTo)
+            if (settings.randomWords) {
+                PracticeCount(wordsPracticed)
+            } else {
+                PositionBar(player, vm::seekTo)
+            }
             TransportRow(player, onPlayPause = vm::playPause, onCommand = vm::sendCommand)
         }
         TextButton(onClick = { showSpeedControls = !showSpeedControls }) {
@@ -112,6 +127,16 @@ private fun PositionBar(player: PlayerUiState, onSeek: (Long) -> Unit) {
         Spacer(Modifier.weight(1f))
         Text(formatDuration(player.durationMs), style = MaterialTheme.typography.labelMedium)
     }
+}
+
+/** Random practice has no place in the book, so it counts words instead. */
+@Composable
+private fun PracticeCount(words: Int) {
+    Text(
+        if (words == 1) "1 word practised" else "$words words practised",
+        style = MaterialTheme.typography.labelMedium,
+        modifier = Modifier.padding(vertical = 12.dp),
+    )
 }
 
 @Composable
@@ -175,7 +200,33 @@ private fun SpeedControls(settings: PlaybackSettings, vm: MainViewModel) {
             Switch(
                 checked = settings.randomWords,
                 onCheckedChange = { vm.setRandomWords(it) },
+                modifier = Modifier.semantics { contentDescription = "Random words" },
             )
+        }
+        if (settings.randomWords) {
+            SettingSlider(
+                "Min length",
+                settings.minWordLength.toDouble(),
+                PlaybackSettings.WORD_LENGTH_RANGE.first.toDouble()..PlaybackSettings.WORD_LENGTH_RANGE.last.toDouble(),
+                1.0,
+                "${settings.minWordLength} letters",
+            ) {
+                vm.setMinWordLength(it.toInt())
+            }
+            SettingSlider(
+                "Max length",
+                settings.maxWordLength.toDouble(),
+                PlaybackSettings.WORD_LENGTH_RANGE.first.toDouble()..PlaybackSettings.WORD_LENGTH_RANGE.last.toDouble(),
+                1.0,
+                // The top of the slider means no upper limit at all.
+                if (settings.maxWordLength >= PlaybackSettings.WORD_LENGTH_RANGE.last) {
+                    "any"
+                } else {
+                    "${settings.maxWordLength} letters"
+                },
+            ) {
+                vm.setMaxWordLength(it.toInt())
+            }
         }
     }
 }
@@ -196,7 +247,9 @@ private fun SettingSlider(
             value = value.toFloat(),
             onValueChange = { onChange(((it / step).roundToInt() * step).coerceIn(range)) },
             valueRange = range.start.toFloat()..range.endInclusive.toFloat(),
-            modifier = Modifier.weight(1f),
+            // Without this the slider is announced with no name at all, since its
+            // label is a separate Text beside it.
+            modifier = Modifier.weight(1f).semantics { contentDescription = label },
         )
         Text(valueText, style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(72.dp).padding(start = 8.dp))
     }

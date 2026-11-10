@@ -8,9 +8,8 @@
 </p>
 
 In Android Auto (the desktop head unit, set up like a 2019 Subaru Forester):
-the title line shows the previous word and the word being sent, the artwork
-shows the book, and the buttons skip ±15 and ±30 seconds or change the speed
-preset.
+the title line shows the last two words heard, the artwork shows the book, and
+the buttons skip ±2 and ±3 words or change the speed preset.
 
 <img src="screenshots/auto-now-playing.png" alt="Android Auto now-playing screen: title line 'Indian Sea', book-title artwork, and skip buttons" width="600">
 
@@ -34,12 +33,23 @@ It has a convenient interface for selecting what book to read; click a
 button, select a folder, then select a book within that folder.
 
 It remembers where you were in each of the books you are listening to,
-and provides buttons to go forward/backward 15 or 30 seconds.
+and provides buttons to skip forward/backward 2 or 3 words. Skipping is
+word-based everywhere, so it means the same thing at any speed.
+
+There is also a **random words** mode, for when you catch yourself predicting
+the next word from context instead of actually reading the Morse. It plays
+words from the book in random order, optionally filtered to a range of word
+lengths (the top of the max slider means no limit). Random practice doesn't
+count as reading, so it never moves the book's saved position — switch it off
+and you carry on where you left off. Skip back/forward walks through the last
+few random words rather than moving through the book, so you can hear one
+again, and the progress bar is replaced by a count of words practised.
 
 On the phone screen, text scrolls by and the word currently being
 sounded out is highlighted. On the Android Auto screen (and the media
-notification), the title line shows the previous word and the word being
-sent, always last, and the artwork shows the book's title.
+notification), the title line shows the last two words you have heard in
+full — so it reads as the answer, after the Morse, rather than giving the
+current word away — and the artwork shows the book's title.
 
 Plain-text formatting (Project Gutenberg's `_italics_`; `*bold*`, `**bold**`,
 `__bold__`, `=bold=`) is shown as italics or bold on the phone, but never

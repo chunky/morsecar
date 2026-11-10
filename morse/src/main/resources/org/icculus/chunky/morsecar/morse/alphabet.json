@@ -1,5 +1,5 @@
 {
-  "description": "International Morse code (ITU-R M.1677-1), plus the widely used non-ITU marks ! & _ $. Keys are single uppercase characters; values are dits (.) and dahs (-).",
+  "description": "International Morse code (ITU-R M.1677-1), plus the widely used non-ITU marks ! & _ $. Keys are single uppercase characters; values are dits (.) and dahs (-). Note that _ is listed for completeness but is never keyed from a book: the text normalizer treats it as a Project Gutenberg italics marker and drops it.",
   "symbols": {
     "A": ".-",
     "B": "-...",

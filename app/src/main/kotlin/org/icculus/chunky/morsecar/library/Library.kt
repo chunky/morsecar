@@ -70,9 +70,14 @@ class Library(private val context: Context, private val store: DataStore<Prefere
 
     /** Keeps access to [treeUri] across reboots and adds it to the folder list. */
     suspend fun addFolder(treeUri: Uri) {
-        resolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        val root = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri))
-        val name = withContext(Dispatchers.IO) { queryName(root) } ?: treeUri.lastPathSegment.orEmpty()
+        // Binder calls, so off the main thread with the name lookup.
+        val name = withContext(Dispatchers.IO) {
+            resolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val root = DocumentsContract.buildDocumentUriUsingTree(
+                treeUri, DocumentsContract.getTreeDocumentId(treeUri),
+            )
+            queryName(root)
+        } ?: treeUri.lastPathSegment.orEmpty()
         store.edit {
             it[FOLDERS] = it[FOLDERS].orEmpty() + treeUri.toString()
             it[nameKey(treeUri)] = name
@@ -80,10 +85,12 @@ class Library(private val context: Context, private val store: DataStore<Prefere
     }
 
     suspend fun removeFolder(treeUri: Uri) {
-        try {
-            resolver.releasePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        } catch (_: SecurityException) {
-            // Already gone.
+        withContext(Dispatchers.IO) {
+            try {
+                resolver.releasePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: SecurityException) {
+                // Already gone.
+            }
         }
         store.edit {
             it[FOLDERS] = it[FOLDERS].orEmpty() - treeUri.toString()
@@ -159,8 +166,15 @@ class Library(private val context: Context, private val store: DataStore<Prefere
         context.assets.list(SAMPLES_ASSET_DIR).orEmpty().filter { it.endsWith(".txt", ignoreCase = true) }.sorted()
 
     /** Titles come from the Gutenberg header when there is one; the start of each file is enough. */
-    private fun listSamples(): List<LibraryEntry> = sampleFileNames().map { name ->
-        val head = context.assets.open("$SAMPLES_ASSET_DIR/$name").use { String(it.readAtMost(SAMPLE_HEADER_BYTES), Charsets.UTF_8) }
+    private fun listSamples(): List<LibraryEntry> = sampleFileNames().mapNotNull { name ->
+        // Guarded per file: one unreadable sample shouldn't hide all the others.
+        val head = try {
+            context.assets.open("$SAMPLES_ASSET_DIR/$name").use {
+                String(it.readAtMost(SAMPLE_HEADER_BYTES), Charsets.UTF_8)
+            }
+        } catch (e: IOException) {
+            return@mapNotNull null
+        }
         LibraryEntry.Book(sampleUri(name), name, GutenbergText.title(head))
     }.sortedBy { it.title.lowercase() }
 
