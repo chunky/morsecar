@@ -116,3 +116,8 @@ with `storeFile`, `storePassword`, `keyAlias`, and `keyPassword` in
     adb install -r app/build/outputs/apk/release/app-release.apk
 
 See [PLAN.md](PLAN.md) for the architecture, status, and a device testing checklist.
+
+## Author
+
+**Gary Briggs (AK6XH)** <chunkyks@gmail.com>
+AI generated pretty much all of it
