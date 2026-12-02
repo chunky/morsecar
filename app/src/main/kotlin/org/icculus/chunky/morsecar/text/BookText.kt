@@ -18,8 +18,9 @@ object BookText {
      * character mapping back to raw offsets. Peak usage is roughly ten times the
      * file, so this stays well inside a modest heap while still comfortably
      * covering any real book — War and Peace is about 3.5 MB of plain text.
+     * Increased to 30MB to accommodate FCC ULS callsign database (~22MB with names).
      */
-    const val MAX_BYTES = 6 * 1024 * 1024
+    const val MAX_BYTES = 30 * 1024 * 1024
 
     private val WINDOWS_1252: Charset = Charset.forName("windows-1252")
 

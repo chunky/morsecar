@@ -118,6 +118,8 @@ class MorsePlayer(
     /** The last two completed words, shown as the title line in Android Auto. */
     /** The last few words heard in full, shown as the title line in Android Auto. */
     private val lastPlayedWords = ArrayDeque<String>(SENDING_WORDS)
+    /** In random mode, accumulates all played words for display on the phone. */
+    private val playedWordsText = StringBuilder()
     /**
      * How far sequential reading has got. Random practice jumps all over the book,
      * so it deliberately doesn't move this: the saved position has to stay a
@@ -150,9 +152,16 @@ class MorsePlayer(
             book?.let { b ->
                 val resumeFrom = if (previous.randomWords && !settings.randomWords) {
                     // Leaving random practice: pick the book up where reading left off.
+                    playedWordsText.clear()
+                    nowPlaying.setPlayedWordsText("")
                     sequentialIndex
                 } else {
                     nextIndex(b)
+                }
+                if (!previous.randomWords && settings.randomWords) {
+                    // Entering random mode: clear played words.
+                    playedWordsText.clear()
+                    nowPlaying.setPlayedWordsText("")
                 }
                 engine.replaceSource(wordSource(b, resumeFrom))
             }
@@ -531,6 +540,12 @@ class MorsePlayer(
         } else {
             lastPlayedWords.last().take(MAX_SENDING_TEXT_CHARS)
         }
+        // In random mode, accumulate played words for display on the phone.
+        if (settings.randomWords) {
+            if (playedWordsText.isNotEmpty()) playedWordsText.append(" ")
+            playedWordsText.append(text)
+            nowPlaying.setPlayedWordsText(playedWordsText.toString())
+        }
         // Posted, since this can run inside a handle* method, where the state is being updated.
         mainHandler.post { if (!released) invalidateState() }
     }
@@ -542,6 +557,8 @@ class MorsePlayer(
     }
 
     private fun publishPosition(b: LoadedBook, index: Int) {
+        // In random mode, don't update position - the words are played in random order.
+        if (settings.randomWords) return
         val rawOffset = b.normalized.rawOffsetOf(index.coerceIn(0, b.normalized.length))
         nowPlaying.setRawPosition(rawOffset)
     }
@@ -566,6 +583,8 @@ class MorsePlayer(
         sendingText = null
         audibleWord = null
         lastPlayedWords.clear()
+        playedWordsText.clear()
+        nowPlaying.setPlayedWordsText("")
     }
 
     private fun savePosition(index: Int = sequentialIndex) {
@@ -623,9 +642,9 @@ class MorsePlayer(
         private const val TICK_MS = 100L
         private const val SAVE_INTERVAL_MS = 10_000L
         /** Short enough not to be cut off on the car screen; the latest word is always kept. */
-        private const val MAX_SENDING_TEXT_CHARS = 24
+        private const val MAX_SENDING_TEXT_CHARS = 48
         /** How many just-heard words the title line shows. */
-        private const val SENDING_WORDS = 2
+        private const val SENDING_WORDS = 8
 
         private val MEDIA3_AUDIO_ATTRIBUTES = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)

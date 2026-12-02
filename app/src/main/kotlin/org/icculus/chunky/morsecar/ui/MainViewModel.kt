@@ -93,6 +93,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val nowPlayingBook: StateFlow<NowPlaying.Book?> = graph.nowPlaying.book
     val rawPosition: StateFlow<Int> = graph.nowPlaying.rawPosition
     val wordsPracticed: StateFlow<Int> = graph.nowPlaying.wordsPracticed
+    val playedWordsText: StateFlow<String> = graph.nowPlaying.playedWordsText
 
     /** Slider values not yet saved, so dragging feels immediate. */
     private val draft = MutableStateFlow<PlaybackSettings?>(null)

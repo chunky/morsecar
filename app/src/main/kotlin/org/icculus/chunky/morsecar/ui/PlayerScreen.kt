@@ -1,10 +1,11 @@
 package org.icculus.chunky.morsecar.ui
 
 import androidx.annotation.DrawableRes
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
@@ -55,6 +57,7 @@ fun PlayerScreen(vm: MainViewModel, onOpenLibrary: () -> Unit) {
     val book by vm.nowPlayingBook.collectAsStateWithLifecycle()
     val rawPosition by vm.rawPosition.collectAsStateWithLifecycle()
     val wordsPracticed by vm.wordsPracticed.collectAsStateWithLifecycle()
+    val playedWordsText by vm.playedWordsText.collectAsStateWithLifecycle()
     var showSpeedControls by rememberSaveable { mutableStateOf(true) }
 
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp)) {
@@ -74,6 +77,7 @@ fun PlayerScreen(vm: MainViewModel, onOpenLibrary: () -> Unit) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val current = book
             when {
+                current != null && settings.randomWords -> PlayedWordsView(playedWordsText, Modifier.fillMaxSize())
                 current != null -> BookTextView(current, rawPosition, Modifier.fillMaxSize())
                 player.isLoading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 // A book that failed to open leaves hasBook true with no text, so
@@ -105,6 +109,29 @@ fun PlayerScreen(vm: MainViewModel, onOpenLibrary: () -> Unit) {
             Text(if (showSpeedControls) "Hide speed and tone" else "Speed and tone: ${settings.describe()}")
         }
         if (showSpeedControls) SpeedControls(settings, vm)
+    }
+}
+
+@Composable
+private fun PlayedWordsView(playedWords: String, modifier: Modifier = Modifier) {
+    val scrollState = rememberScrollState()
+    Box(modifier) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .padding(8.dp)
+        ) {
+            Text(
+                text = if (playedWords.isEmpty()) "(words will appear here as they're played)" else playedWords,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (playedWords.isEmpty()) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+            )
+        }
     }
 }
 
@@ -167,11 +194,16 @@ private fun TransportButton(@DrawableRes icon: Int, description: String, onClick
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SpeedControls(settings: PlaybackSettings, vm: MainViewModel) {
     val timing = settings.timing
     Column(Modifier.padding(bottom = 8.dp)) {
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             for (preset in MorsePresets.all) {
                 FilterChip(
                     selected = settings.preset == preset,

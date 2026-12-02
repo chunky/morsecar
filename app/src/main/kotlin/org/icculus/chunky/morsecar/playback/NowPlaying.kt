@@ -34,10 +34,15 @@ class NowPlaying {
     private val _wordsPracticed = MutableStateFlow(0)
     val wordsPracticed: StateFlow<Int> = _wordsPracticed.asStateFlow()
 
+    /** Accumulated text of played words in random mode. */
+    private val _playedWordsText = MutableStateFlow("")
+    val playedWordsText: StateFlow<String> = _playedWordsText.asStateFlow()
+
     fun setBook(book: Book?, rawPosition: Int = 0) {
         _book.value = book
         _rawPosition.value = rawPosition
         _wordsPracticed.value = 0
+        _playedWordsText.value = ""
     }
 
     fun setRawPosition(offset: Int) {
@@ -46,5 +51,9 @@ class NowPlaying {
 
     fun setWordsPracticed(count: Int) {
         _wordsPracticed.value = count
+    }
+
+    fun setPlayedWordsText(text: String) {
+        _playedWordsText.value = text
     }
 }

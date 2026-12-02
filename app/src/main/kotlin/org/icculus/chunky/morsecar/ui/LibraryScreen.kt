@@ -66,6 +66,7 @@ fun LibraryScreen(vm: MainViewModel, onClose: () -> Unit) {
 private fun LibraryTop(vm: MainViewModel, onBookChosen: () -> Unit) {
     val folders by vm.folders.collectAsStateWithLifecycle()
     val recent by vm.recent.collectAsStateWithLifecycle()
+    val nowPlayingBook by vm.nowPlayingBook.collectAsStateWithLifecycle()
     var confirmRemove by remember { mutableStateOf<FolderRoot?>(null) }
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) vm.addFolder(uri)
@@ -75,7 +76,13 @@ private fun LibraryTop(vm: MainViewModel, onBookChosen: () -> Unit) {
         if (recent.isNotEmpty()) {
             sectionHeader("Continue listening")
             items(recent, key = { "recent:" + it.uri }) { book ->
-                EntryRow(book.title, progressText(book.position)) {
+                val isNowPlaying = nowPlayingBook?.id == book.uri
+                val detail = if (isNowPlaying) {
+                    "Now playing • ${progressText(book.position)}"
+                } else {
+                    progressText(book.position)
+                }
+                EntryRow(book.title, detail, isNowPlaying) {
                     vm.openBook(book.uri.toUri(), book.title)
                     onBookChosen()
                 }
@@ -124,6 +131,7 @@ private fun LibraryTop(vm: MainViewModel, onBookChosen: () -> Unit) {
 @Composable
 private fun FolderContents(vm: MainViewModel, onBookChosen: () -> Unit) {
     val listing by vm.listing.collectAsStateWithLifecycle()
+    val nowPlayingBook by vm.nowPlayingBook.collectAsStateWithLifecycle()
     when (val l = listing) {
         FolderListing.Loading -> Box(Modifier.fillMaxSize()) { CircularProgressIndicator(Modifier.align(Alignment.Center)) }
         is FolderListing.Failed -> Text(l.message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 8.dp))
@@ -131,10 +139,19 @@ private fun FolderContents(vm: MainViewModel, onBookChosen: () -> Unit) {
             if (l.entries.isEmpty()) item { Text("No .txt books here.", modifier = Modifier.padding(vertical = 8.dp)) }
             items(l.entries, key = { it.uri.toString() }) { entry ->
                 when (entry) {
-                    is LibraryEntry.Folder -> EntryRow("${entry.name}/", "Folder") { vm.openFolder(entry) }
-                    is LibraryEntry.Book -> EntryRow(entry.title, l.progress.position(entry.uri.toString())?.let(::progressText)) {
-                        vm.openBook(entry.uri, entry.title)
-                        onBookChosen()
+                    is LibraryEntry.Folder -> EntryRow("${entry.name}/", "Folder", false) { vm.openFolder(entry) }
+                    is LibraryEntry.Book -> {
+                        val isNowPlaying = nowPlayingBook?.id == entry.uri.toString()
+                        val progressDetail = l.progress.position(entry.uri.toString())?.let(::progressText)
+                        val detail = if (isNowPlaying && progressDetail != null) {
+                            "Now playing • $progressDetail"
+                        } else {
+                            progressDetail
+                        }
+                        EntryRow(entry.title, detail, isNowPlaying) {
+                            vm.openBook(entry.uri, entry.title)
+                            onBookChosen()
+                        }
                     }
                 }
             }
@@ -154,11 +171,21 @@ private fun LazyListScope.sectionHeader(title: String) {
 }
 
 @Composable
-private fun EntryRow(title: String, detail: String?, onClick: () -> Unit) {
+private fun EntryRow(title: String, detail: String?, isNowPlaying: Boolean = false, onClick: () -> Unit) {
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp)) {
-        Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(
+            title,
+            style = MaterialTheme.typography.bodyLarge,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            color = if (isNowPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+        )
         if (detail != null) {
-            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isNowPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
     HorizontalDivider()
