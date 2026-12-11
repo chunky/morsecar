@@ -11,7 +11,7 @@ import java.text.Normalizer
  */
 class NormalizedText internal constructor(
     val text: String,
-    private val rawOffsets: IntArray,
+    private val rawOffsets: RawOffsets,
     private val rawLength: Int,
 ) {
     val length: Int get() = text.length
@@ -23,21 +23,103 @@ class NormalizedText internal constructor(
     }
 
     /** The first character at or after [rawOffset] in the raw text. */
-    fun indexForRawOffset(rawOffset: Int): Int {
-        var lo = 0
-        var hi = length
-        while (lo < hi) {
-            val mid = (lo + hi) ushr 1
-            if (rawOffsets[mid] < rawOffset) lo = mid + 1 else hi = mid
-        }
-        return lo
-    }
+    fun indexForRawOffset(rawOffset: Int): Int = rawOffsets.firstIndexAtOrAfter(rawOffset)
 
     companion object {
         const val WORD_GAP = ' '
         const val PARAGRAPH_GAP = '\n'
 
         fun isGap(c: Char) = c == WORD_GAP || c == PARAGRAPH_GAP
+    }
+}
+
+/**
+ * Non-decreasing raw offsets, one per normalized character, stored as runs in
+ * which each character's offset is one more than the last. Almost every
+ * character comes straight from the one after the previous, so a run only
+ * breaks where whitespace collapsed, something was dropped, or a gap was
+ * inserted. An `Int` per character would cost four bytes for each one, which
+ * for a book of tens of millions of characters is most of the memory it takes.
+ */
+internal class RawOffsets private constructor(
+    /** Index where each run starts; the first is always 0. */
+    private val starts: IntArray,
+    /** Raw offset minus index, throughout each run. */
+    private val shifts: IntArray,
+    val size: Int,
+) {
+    operator fun get(index: Int): Int = index + shifts[runOf(index)]
+
+    /** The first index whose offset is at least [rawOffset], or [size] if there's none. */
+    fun firstIndexAtOrAfter(rawOffset: Int): Int {
+        // The first run whose last offset reaches rawOffset; offsets increase
+        // within a run and never decrease between runs.
+        var lo = 0
+        var hi = starts.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (end(mid) - 1 + shifts[mid] < rawOffset) lo = mid + 1 else hi = mid
+        }
+        if (lo == starts.size) return size
+        return maxOf(starts[lo], rawOffset - shifts[lo])
+    }
+
+    /** Offsets in index order, without a search for each. */
+    fun cursor(): Cursor = Cursor()
+
+    inner class Cursor {
+        private var run = 0
+        private var index = 0
+
+        fun next(): Int {
+            while (index >= end(run)) run++
+            return index++ + shifts[run]
+        }
+    }
+
+    /** The last run starting at or before [index]. */
+    private fun runOf(index: Int): Int {
+        var lo = 0
+        var hi = starts.size - 1
+        while (lo < hi) {
+            val mid = (lo + hi + 1) ushr 1
+            if (starts[mid] <= index) lo = mid else hi = mid - 1
+        }
+        return lo
+    }
+
+    private fun end(run: Int) = if (run + 1 < starts.size) starts[run + 1] else size
+
+    class Builder {
+        private var starts = IntArray(INITIAL_RUNS)
+        private var shifts = IntArray(INITIAL_RUNS)
+        private var runs = 0
+        private var size = 0
+        private var last = 0
+
+        fun add(rawOffset: Int) {
+            if (size == 0 || rawOffset != last + 1) {
+                if (runs == starts.size) {
+                    starts = starts.copyOf(runs * 2)
+                    shifts = shifts.copyOf(runs * 2)
+                }
+                starts[runs] = size
+                shifts[runs] = rawOffset - size
+                runs++
+            }
+            last = rawOffset
+            size++
+        }
+
+        fun build(): RawOffsets = if (runs == 0) {
+            RawOffsets(intArrayOf(0), intArrayOf(0), 0)
+        } else {
+            RawOffsets(starts.copyOf(runs), shifts.copyOf(runs), size)
+        }
+
+        private companion object {
+            const val INITIAL_RUNS = 1024
+        }
     }
 }
 
@@ -52,13 +134,12 @@ class TextNormalizer(private val alphabet: MorseAlphabet = MorseAlphabet.default
      */
     fun normalize(raw: String, skip: (Int) -> Boolean = { false }): NormalizedText {
         val out = StringBuilder(raw.length)
-        var offsets = IntArray(raw.length + 16)
+        val offsets = RawOffsets.Builder()
         var pendingGap: Char? = null
         var pendingGapOffset = 0
 
         fun append(c: Char, rawOffset: Int) {
-            if (out.length == offsets.size) offsets = offsets.copyOf(offsets.size * 2)
-            offsets[out.length] = rawOffset
+            offsets.add(rawOffset)
             out.append(c)
         }
 
@@ -99,7 +180,11 @@ class TextNormalizer(private val alphabet: MorseAlphabet = MorseAlphabet.default
             }
             i++
         }
-        return splitPunctuation(out.toString(), offsets, raw.length)
+        val text = out.toString()
+        // Let the builder's buffer go before the second pass makes another.
+        out.setLength(0)
+        out.trimToSize()
+        return splitPunctuation(text, offsets.build(), raw.length)
     }
 
     /**
@@ -115,35 +200,47 @@ class TextNormalizer(private val alphabet: MorseAlphabet = MorseAlphabet.default
      * the character after it, which isn't known while the first pass is building
      * the text.
      */
-    private fun splitPunctuation(text: String, offsets: IntArray, rawLength: Int): NormalizedText {
-        val out = StringBuilder(text.length)
-        var newOffsets = IntArray(text.length + 16)
+    private fun splitPunctuation(text: String, offsets: RawOffsets, rawLength: Int): NormalizedText {
+        // Sized exactly up front: a book can run to tens of millions of characters,
+        // and growing a buffer that big needs two copies of it alive at once.
+        var size = text.length
+        forEachGapBefore(text) { size++ }
+        val out = StringBuilder(size)
+        val newOffsets = RawOffsets.Builder()
+        val cursor = offsets.cursor()
+        var next = 0
 
-        fun append(c: Char, rawOffset: Int) {
-            if (out.length == newOffsets.size) newOffsets = newOffsets.copyOf(newOffsets.size * 2)
-            newOffsets[out.length] = rawOffset
-            out.append(c)
+        fun copyUpTo(end: Int) {
+            while (next < end) {
+                newOffsets.add(cursor.next())
+                out.append(text[next++])
+            }
         }
 
-        // The last character appended that wasn't a gap; -1 after a gap or at the
-        // start, where no boundary is needed (and a gap there would be invalid).
+        forEachGapBefore(text) { i ->
+            copyUpTo(i)
+            // The gap takes the following character's raw offset, so offsets
+            // stay non-decreasing.
+            newOffsets.add(offsets[i])
+            out.append(NormalizedText.WORD_GAP)
+        }
+        copyUpTo(text.length)
+        return NormalizedText(out.toString(), newOffsets.build(), rawLength)
+    }
+
+    /** Calls [action] with each index in [text] that needs a word gap inserted before it, in order. */
+    private inline fun forEachGapBefore(text: String, action: (Int) -> Unit) {
+        // The last character that wasn't a gap; -1 after a gap or at the start,
+        // where no boundary is needed (and a gap there would be invalid).
         var previous = -1
         for (i in text.indices) {
-            val c = text[i]
-            if (NormalizedText.isGap(c)) {
-                append(c, offsets[i])
+            if (NormalizedText.isGap(text[i])) {
                 previous = -1
                 continue
             }
-            if (previous >= 0 && isWordish(text, i) != isWordish(text, previous)) {
-                // The gap takes the following character's raw offset, so offsets
-                // stay non-decreasing.
-                append(NormalizedText.WORD_GAP, offsets[i])
-            }
-            append(c, offsets[i])
+            if (previous >= 0 && isWordish(text, i) != isWordish(text, previous)) action(i)
             previous = i
         }
-        return NormalizedText(out.toString(), newOffsets.copyOf(out.length), rawLength)
     }
 
     /**

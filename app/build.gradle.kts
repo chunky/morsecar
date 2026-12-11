@@ -108,3 +108,8 @@ dependencies {
 
     testImplementation(libs.junit)
 }
+
+// The default app heap on current phones (dalvik.vm.heapgrowthlimit) is 256 MB, and
+// the app doesn't ask for a large heap. Capping tests to the same makes
+// BookTextLimitTest fail if a book at BookText.MAX_BYTES couldn't be loaded.
+tasks.withType<Test>().configureEach { maxHeapSize = "256m" }

@@ -13,12 +13,12 @@ object BookText {
     /**
      * Larger files are refused rather than risk running out of memory.
      *
-     * A book costs far more than its file size once loaded: the raw text as UTF-16
-     * (about twice the bytes), the normalized text, and an `Int` per normalized
-     * character mapping back to raw offsets. Peak usage is roughly ten times the
-     * file, so this stays well inside a modest heap while still comfortably
-     * covering any real book — War and Peace is about 3.5 MB of plain text.
-     * Increased to 30MB to accommodate FCC ULS callsign database (~22MB with names).
+     * A book costs more than its file size once loaded: the raw text (twice the
+     * bytes if any character is outside Latin-1), plus the normalized text. Held,
+     * that's two to four times the file; loading peaks higher. This is big enough
+     * for the FCC ULS callsign samples (23 MB with names) and far more than any
+     * real book needs (War and Peace is about 3.5 MB). BookTextLimitTest checks that
+     * a worst-case file this size loads in a phone-sized heap.
      */
     const val MAX_BYTES = 30 * 1024 * 1024
 

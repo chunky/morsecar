@@ -35,21 +35,38 @@ class LoadedBook(
     val id: String get() = MediaId.Book(uri.toString()).value
 }
 
-class BookLoader(private val library: Library) {
-    suspend fun load(uri: Uri, fallbackTitle: String?): LoadedBook {
-        val raw = library.readText(uri)
-        val title = GutenbergText.title(raw) ?: library.displayName(uri)?.let(::bookTitle) ?: fallbackTitle ?: "Untitled"
-        return withContext(Dispatchers.Default) {
+/** Everything playback and display need that comes from the text alone. */
+class PreparedText(
+    val normalized: NormalizedText,
+    val timeline: MorseTimeline,
+    val chunks: List<TextChunk>,
+    val markup: TextMarkup,
+    val display: BookDisplay,
+    val startIndex: Int,
+) {
+    companion object {
+        fun of(raw: String): PreparedText {
             val markup = TextMarkup.parse(raw)
             val display = BookDisplay(markup)
             val normalized = TextNormalizer().normalize(raw, markup::isMarker)
             if (normalized.length == 0) throw NotTextException("This file has no text that can be sent in Morse")
             val start = normalized.indexForRawOffset(GutenbergText.bodyStart(raw))
-            LoadedBook(
-                uri, title, GutenbergText.author(raw), raw, normalized, MorseTimeline(normalized),
-                TextChunks.split(raw, rules = display), markup, display,
+            return PreparedText(
+                normalized, MorseTimeline(normalized), TextChunks.split(raw, rules = display), markup, display,
                 startIndex = if (start < normalized.length) start else 0,
             )
         }
+    }
+}
+
+class BookLoader(private val library: Library) {
+    suspend fun load(uri: Uri, fallbackTitle: String?): LoadedBook {
+        val raw = library.readText(uri)
+        val title = GutenbergText.title(raw) ?: library.displayName(uri)?.let(::bookTitle) ?: fallbackTitle ?: "Untitled"
+        val text = withContext(Dispatchers.Default) { PreparedText.of(raw) }
+        return LoadedBook(
+            uri, title, GutenbergText.author(raw), raw, text.normalized, text.timeline,
+            text.chunks, text.markup, text.display, text.startIndex,
+        )
     }
 }

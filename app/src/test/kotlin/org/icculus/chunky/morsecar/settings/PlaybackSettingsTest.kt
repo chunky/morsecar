@@ -19,7 +19,7 @@ class PlaybackSettingsTest {
 
     @Test
     fun describesPresetOrSpeeds() {
-        assertEquals("Standard 20 · 600 Hz", PlaybackSettings(MorseTiming.standard(20.0), 600.0).describe())
+        assertEquals("Std 20 · 600 Hz", PlaybackSettings(MorseTiming.standard(20.0), 600.0).describe())
         assertEquals("21/13.5/9 WPM · 650 Hz", PlaybackSettings(MorseTiming(21.0, 13.5, 9.0), 650.4).describe())
     }
 

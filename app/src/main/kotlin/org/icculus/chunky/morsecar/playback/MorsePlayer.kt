@@ -367,7 +367,7 @@ class MorsePlayer(
         sequentialIndex = target
         if (playbackState == Player.STATE_ENDED) playbackState = Player.STATE_READY
         publishPosition(b, target)
-        savePosition(target)
+        savePosition()
         updateEngine()
         return Futures.immediateVoidFuture()
     }
@@ -430,7 +430,7 @@ class MorsePlayer(
                 )
                 publishPosition(loaded, start)
                 renderArtwork(loaded)
-                savePosition(start)
+                savePosition()
                 updateEngine()
             } catch (e: CancellationException) {
                 throw e
@@ -592,13 +592,14 @@ class MorsePlayer(
         nowPlaying.setPlayedWordsText("")
     }
 
-    private fun savePosition(index: Int = sequentialIndex) {
+    /**
+     * Saves the reading position, which random practice leaves alone, so saving
+     * then still keeps the book in the recent list without losing the user's place.
+     */
+    private fun savePosition() {
         val b = book ?: return
-        // Random practice isn't reading progress, and PositionStore overwrites
-        // blindly, so saving here would discard where the user actually was.
-        if (settings.randomWords) return
         val position = SavedPosition(
-            b.normalized.rawOffsetOf(index.coerceIn(0, b.normalized.length)),
+            b.normalized.rawOffsetOf(sequentialIndex.coerceIn(0, b.normalized.length)),
             b.raw.length,
             SavedPosition.hashOf(b.raw),
         )
