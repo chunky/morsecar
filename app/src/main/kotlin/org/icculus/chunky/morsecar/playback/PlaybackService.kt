@@ -47,6 +47,7 @@ class PlaybackService : MediaLibraryService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val graph by lazy { appGraph }
     private lateinit var player: MorsePlayer
+    private lateinit var floatingWords: FloatingWords
     private var session: MediaLibrarySession? = null
     /**
      * Results per voice-search query, so `onGetSearchResult` can serve the list
@@ -61,6 +62,7 @@ class PlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         player = MorsePlayer(this, BookLoader(graph.library), graph.positions, graph.nowPlaying, scope, graph.appScope)
+        floatingWords = FloatingWords(this, player)
         val openApp = PendingIntent.getActivity(
             this, 0,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -73,6 +75,7 @@ class PlaybackService : MediaLibraryService() {
         scope.launch {
             graph.settings.settings.collect { settings ->
                 player.applySettings(settings)
+                floatingWords.applySettings(settings)
                 session?.run {
                     setMediaButtonPreferences(PlaybackCommands.buttons(settings))
                     // Redraw the Speed tab's ✓ marks and current values in Android Auto.
@@ -103,6 +106,7 @@ class PlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         // Released unconditionally: the player owns two threads and an AudioTrack,
         // which would leak if the session were somehow never created.
+        floatingWords.release()
         player.release()
         session?.release()
         session = null

@@ -1,5 +1,7 @@
 package org.icculus.chunky.morsecar.ui
 
+import android.content.Intent
+import android.provider.Settings
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,21 +40,24 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.session.R as Media3R
 import androidx.media3.session.SessionCommand
+import kotlin.math.roundToInt
 import org.icculus.chunky.morsecar.morse.MorsePresets
 import org.icculus.chunky.morsecar.morse.MorseTiming
 import org.icculus.chunky.morsecar.playback.NowPlaying
 import org.icculus.chunky.morsecar.playback.PlaybackCommands
 import org.icculus.chunky.morsecar.settings.PlaybackSettings
 import org.icculus.chunky.morsecar.settings.formatWpm
-import kotlin.math.roundToInt
 
 @Composable
 fun PlayerScreen(vm: MainViewModel, onOpenLibrary: () -> Unit) {
@@ -151,6 +156,47 @@ private fun SettingsTab(settings: PlaybackSettings, vm: MainViewModel) {
             modifier = Modifier.padding(bottom = 8.dp)
         )
         SpeedControls(settings, vm)
+        Text(
+            "Display",
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(top = 16.dp, bottom = 8.dp)
+        )
+        FloatingWordsSetting(settings, vm)
+    }
+}
+
+/** The switch for the floating bar of words, and getting Android's permission for it. */
+@Composable
+private fun FloatingWordsSetting(settings: PlaybackSettings, vm: MainViewModel) {
+    val context = LocalContext.current
+    var permitted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    // The permission is granted on a system screen, so look again on coming back.
+    LifecycleResumeEffect(Unit) {
+        permitted = Settings.canDrawOverlays(context)
+        onPauseOrDispose { }
+    }
+    fun askPermission() = context.startActivity(
+        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${context.packageName}".toUri()),
+    )
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text("Floating words", style = MaterialTheme.typography.labelLarge)
+            Text(
+                "Show the words being sent over other apps while MorseCar is in the background",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        Switch(
+            checked = settings.floatingWords,
+            onCheckedChange = {
+                vm.setFloatingWords(it)
+                if (it && !permitted) askPermission()
+            },
+            modifier = Modifier.semantics { contentDescription = "Floating words" },
+        )
+    }
+    if (settings.floatingWords && !permitted) {
+        TextButton(onClick = ::askPermission) { Text("Allow MorseCar to display over other apps") }
     }
 }
 

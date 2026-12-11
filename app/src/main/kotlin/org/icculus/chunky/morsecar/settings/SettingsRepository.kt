@@ -31,6 +31,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             it[RANDOM_WORDS] = s.randomWords
             it[MIN_WORD_LENGTH] = s.minWordLength
             it[MAX_WORD_LENGTH] = s.maxWordLength
+            it[FLOATING_WORDS] = s.floatingWords
         }
     }
 
@@ -56,6 +57,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             this[RANDOM_WORDS] ?: d.randomWords,
             this[MIN_WORD_LENGTH] ?: d.minWordLength,
             this[MAX_WORD_LENGTH] ?: d.maxWordLength,
+            this[FLOATING_WORDS] ?: d.floatingWords,
         ).clamped()
     }
 
@@ -67,5 +69,6 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         val RANDOM_WORDS = booleanPreferencesKey("random_words")
         val MIN_WORD_LENGTH = intPreferencesKey("min_word_length")
         val MAX_WORD_LENGTH = intPreferencesKey("max_word_length")
+        val FLOATING_WORDS = booleanPreferencesKey("floating_words")
     }
 }

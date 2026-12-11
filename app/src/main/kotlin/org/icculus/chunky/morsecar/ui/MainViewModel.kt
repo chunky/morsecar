@@ -218,6 +218,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setRandomWords(random: Boolean) = setSettings(settings.value.copy(randomWords = random))
 
+    fun setFloatingWords(floating: Boolean) = setSettings(settings.value.copy(floatingWords = floating))
+
     // The two bounds push each other along, so the range can never invert.
     fun setMinWordLength(length: Int) = setSettings(
         settings.value.copy(minWordLength = length, maxWordLength = maxOf(length, settings.value.maxWordLength)),

@@ -13,6 +13,8 @@ data class PlaybackSettings(
     val randomWords: Boolean = false,
     val minWordLength: Int = WORD_LENGTH_RANGE.first,
     val maxWordLength: Int = WORD_LENGTH_RANGE.last,
+    /** A bar of the words being sent, floating over other apps while MorseCar is in the background. */
+    val floatingWords: Boolean = false,
 ) {
     /** The preset these speeds match, if any. */
     val preset: MorsePreset? get() = MorsePresets.all.firstOrNull { it.timing.isCloseTo(timing) }
@@ -65,6 +67,7 @@ data class PlaybackSettings(
         minWordLength.coerceIn(WORD_LENGTH_RANGE),
         // An inverted range matches no word at all, which would stall random mode.
         maxWordLength.coerceIn(WORD_LENGTH_RANGE).coerceAtLeast(minWordLength.coerceIn(WORD_LENGTH_RANGE)),
+        floatingWords,
     )
 
     /** The next preset after the current one, keeping the tone; wraps around. */
