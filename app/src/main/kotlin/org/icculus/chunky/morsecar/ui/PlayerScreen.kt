@@ -25,9 +25,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +48,7 @@ import androidx.media3.session.R as Media3R
 import androidx.media3.session.SessionCommand
 import org.icculus.chunky.morsecar.morse.MorsePresets
 import org.icculus.chunky.morsecar.morse.MorseTiming
+import org.icculus.chunky.morsecar.playback.NowPlaying
 import org.icculus.chunky.morsecar.playback.PlaybackCommands
 import org.icculus.chunky.morsecar.settings.PlaybackSettings
 import org.icculus.chunky.morsecar.settings.formatWpm
@@ -58,10 +62,10 @@ fun PlayerScreen(vm: MainViewModel, onOpenLibrary: () -> Unit) {
     val rawPosition by vm.rawPosition.collectAsStateWithLifecycle()
     val wordsPracticed by vm.wordsPracticed.collectAsStateWithLifecycle()
     val playedWordsText by vm.playedWordsText.collectAsStateWithLifecycle()
-    var showSpeedControls by rememberSaveable { mutableStateOf(true) }
+    var selectedTab by rememberSaveable { mutableStateOf(0) }
 
-    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp)) {
             Text(
                 player.title ?: "MorseCar",
                 style = MaterialTheme.typography.titleLarge,
@@ -72,16 +76,46 @@ fun PlayerScreen(vm: MainViewModel, onOpenLibrary: () -> Unit) {
             TextButton(onClick = onOpenLibrary) { Text("Books") }
         }
         player.error?.let {
-            Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 4.dp))
+            Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         }
+
+        TabRow(selectedTabIndex = selectedTab) {
+            Tab(
+                selected = selectedTab == 0,
+                onClick = { selectedTab = 0 },
+                text = { Text("Player") }
+            )
+            Tab(
+                selected = selectedTab == 1,
+                onClick = { selectedTab = 1 },
+                text = { Text("Settings") }
+            )
+        }
+
+        when (selectedTab) {
+            0 -> PlayerTab(player, settings, book, rawPosition, wordsPracticed, playedWordsText, vm, onOpenLibrary)
+            1 -> SettingsTab(settings, vm)
+        }
+    }
+}
+
+@Composable
+private fun PlayerTab(
+    player: PlayerUiState,
+    settings: PlaybackSettings,
+    book: NowPlaying.Book?,
+    rawPosition: Int,
+    wordsPracticed: Int,
+    playedWordsText: String,
+    vm: MainViewModel,
+    onOpenLibrary: () -> Unit
+) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            val current = book
             when {
-                current != null && settings.randomWords -> PlayedWordsView(playedWordsText, Modifier.fillMaxSize())
-                current != null -> BookTextView(current, rawPosition, Modifier.fillMaxSize())
+                book != null && settings.randomWords -> PlayedWordsView(playedWordsText, Modifier.fillMaxSize())
+                book != null -> BookTextView(book, rawPosition, Modifier.fillMaxSize())
                 player.isLoading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                // A book that failed to open leaves hasBook true with no text, so
-                // this needs its own branch or the screen is simply empty.
                 else -> Column(
                     Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -105,16 +139,32 @@ fun PlayerScreen(vm: MainViewModel, onOpenLibrary: () -> Unit) {
             }
             TransportRow(player, onPlayPause = vm::playPause, onCommand = vm::sendCommand)
         }
-        TextButton(onClick = { showSpeedControls = !showSpeedControls }) {
-            Text(if (showSpeedControls) "Hide speed and tone" else "Speed and tone: ${settings.describe()}")
-        }
-        if (showSpeedControls) SpeedControls(settings, vm)
+    }
+}
+
+@Composable
+private fun SettingsTab(settings: PlaybackSettings, vm: MainViewModel) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+        Text(
+            "Speed and Tone",
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+        SpeedControls(settings, vm)
     }
 }
 
 @Composable
 private fun PlayedWordsView(playedWords: String, modifier: Modifier = Modifier) {
     val scrollState = rememberScrollState()
+
+    // Auto-scroll to bottom when new words are added
+    LaunchedEffect(playedWords) {
+        if (playedWords.isNotEmpty()) {
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
+
     Box(modifier) {
         Column(
             Modifier

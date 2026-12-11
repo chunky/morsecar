@@ -533,14 +533,19 @@ class MorsePlayer(
     private fun recordPlayed(text: String) {
         lastPlayedWords.addLast(text)
         while (lastPlayedWords.size > SENDING_WORDS) lastPlayedWords.removeFirst()
-        // Both words if they fit on the car screen; the most recent one always does.
-        val all = lastPlayedWords.joinToString(" ")
-        sendingText = if (all.length <= MAX_SENDING_TEXT_CHARS) {
-            all
+        sendingText = if (settings.randomWords) {
+            // Unrelated words read fine most recent first, so truncation, ours or
+            // the car screen's, drops the oldest.
+            lastPlayedWords.reversed().joinToString(" ").take(MAX_RANDOM_SENDING_TEXT_CHARS).trimEnd()
         } else {
-            lastPlayedWords.last().take(MAX_SENDING_TEXT_CHARS)
+            // Prose stays in reading order; drop the oldest words until it fits the
+            // car screen, so the latest word is never the one cut off.
+            var words = lastPlayedWords.toList()
+            while (words.size > 1 && words.joinToString(" ").length > MAX_SENDING_TEXT_CHARS) words = words.drop(1)
+            words.joinToString(" ").take(MAX_SENDING_TEXT_CHARS)
         }
         // In random mode, accumulate played words for display on the phone.
+        // Chronological order (oldest first) so it reads naturally and auto-scrolls to bottom.
         if (settings.randomWords) {
             if (playedWordsText.isNotEmpty()) playedWordsText.append(" ")
             playedWordsText.append(text)
@@ -643,6 +648,8 @@ class MorsePlayer(
         private const val SAVE_INTERVAL_MS = 10_000L
         /** Short enough not to be cut off on the car screen; the latest word is always kept. */
         private const val MAX_SENDING_TEXT_CHARS = 48
+        /** Random words are shown most recent first, so the car cutting the end off only loses old ones. */
+        private const val MAX_RANDOM_SENDING_TEXT_CHARS = 100
         /** How many just-heard words the title line shows. */
         private const val SENDING_WORDS = 8
 
